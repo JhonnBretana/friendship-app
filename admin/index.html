@@ -176,14 +176,24 @@ function timeAgo(iso){
   if(s<86400)return Math.floor(s/3600)+'h ago';return Math.floor(s/86400)+'d ago';
 }
 
+let lastToast=0;
 async function api(path,method='GET',body){
   try{
     const opts={method,headers};
     if(body)opts.body=JSON.stringify(body);
     const r=await fetch(path,opts);
-    if(!r.ok){const e=await r.json().catch(()=>({error:'Request failed'}));toast(e.error||'Error');return e;}
+    if(!r.ok){
+      const e=await r.json().catch(()=>({error:'Request failed'}));
+      // Only show toast for user-initiated actions, not auto-refresh
+      if(method!=='GET') toast(e.error||'Error');
+      return e;
+    }
     return r.json();
-  }catch(e){toast('Connection error');return{error:e.message};}
+  }catch(e){
+    // Throttle connection error toasts (max 1 every 30s)
+    if(Date.now()-lastToast>30000){lastToast=Date.now();toast('Connection error');}
+    return{error:e.message};
+  }
 }
 
 // TABS
@@ -199,17 +209,19 @@ document.querySelectorAll('.tab').forEach(t=>{
 // LOAD STATS
 async function loadStats(){
   const d=await api('/api/admin/stats');
-  document.getElementById('statOnline').textContent=d.onlineCount;
-  document.getElementById('statChats').textContent=d.activeChats;
-  document.getElementById('statQueue').textContent=d.inQueue;
-  document.getElementById('statReports').textContent=d.totalReports;
-  document.getElementById('statBanned').textContent=d.totalBanned;
+  if(d.error) return;
+  document.getElementById('statOnline').textContent=d.onlineCount??'-';
+  document.getElementById('statChats').textContent=d.activeChats??'-';
+  document.getElementById('statQueue').textContent=d.inQueue??'-';
+  document.getElementById('statReports').textContent=d.totalReports??'-';
+  document.getElementById('statBanned').textContent=d.totalBanned??'-';
 }
 
 // LOAD ONLINE
 async function loadOnline(){
   const users=await api('/api/admin/online');
   const body=document.getElementById('onlineBody');
+  if(!Array.isArray(users)){body.innerHTML='<tr><td colspan="7" class="empty-row">Failed to load</td></tr>';return;}
   if(!users.length){body.innerHTML='<tr><td colspan="7" class="empty-row">No users online</td></tr>';return;}
   body.innerHTML=users.map(u=>{
     const statusLabel = u.status === 'busy' ? 'chatting' : u.status;
@@ -231,7 +243,8 @@ async function loadOnline(){
 async function loadReports(){
   const reports=await api('/api/admin/reports');
   const body=document.getElementById('reportsBody');
-  if(!reports.length){body.innerHTML='<tr><td colspan="7" class="empty-row">No reports yet</td></tr>';return;}
+  if(!Array.isArray(reports)){body.innerHTML='<tr><td colspan="8" class="empty-row">Failed to load</td></tr>';return;}
+  if(!reports.length){body.innerHTML='<tr><td colspan="8" class="empty-row">No reports yet</td></tr>';return;}
   body.innerHTML=reports.map(r=>`<tr>
     <td><span class="time" title="${r.timestamp}">${timeAgo(r.timestamp)}</span></td>
     <td>${flag(r.reporter.country)} ${esc(r.reporter.name)}</td>
@@ -248,6 +261,7 @@ async function loadReports(){
 async function loadBanned(){
   const list=await api('/api/admin/banned');
   const body=document.getElementById('bannedBody');
+  if(!Array.isArray(list)){body.innerHTML='<tr><td colspan="6" class="empty-row">Failed to load</td></tr>';return;}
   if(!list.length){body.innerHTML='<tr><td colspan="6" class="empty-row">No banned users</td></tr>';return;}
   body.innerHTML=list.map(b=>`<tr>
     <td>${esc(b.name||'-')}</td>
