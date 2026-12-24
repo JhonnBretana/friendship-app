@@ -253,7 +253,7 @@ async function loadReports(){
     <td>${r.screenshotUrl?'<a href="'+esc(r.screenshotUrl)+'" target="_blank" style="color:var(--blue)">View</a>':'-'}</td>
     <td><strong>${r.totalReportsOnUser}</strong></td>
     <td>${r.autoBanned?'<span class="reason-badge auto-ban">YES</span>':'-'}</td>
-    <td>${!r.autoBanned?'<button class="action-btn ban" onclick="banUser(\''+esc(r.reported.fullFingerprint)+'\',\''+esc(r.reported.name)+'\',\''+esc(r.reported.country||'')+'\',\''+esc(r.reported.ip||'')+'\')">Ban</button>':'-'}</td>
+    <td>${!r.autoBanned?'<button class="action-btn ban" data-fp="'+esc(r.reported.fullFingerprint)+'" data-name="'+esc(r.reported.name)+'" data-country="'+esc(r.reported.country||'')+'" data-ip="'+esc(r.reported.ip||'')+'" onclick="banFromBtn(this)">Ban</button>':'-'}</td>
   </tr>`).join('');
 }
 

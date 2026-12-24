@@ -409,20 +409,26 @@ function removeFromQueue(id) {
   waitingQueue = waitingQueue.filter((sid) => sid !== id);
 }
 
-function disconnectPair(id) {
+function disconnectPair(id, opts = {}) {
   const partnerId = partners.get(id);
   if (partnerId) {
-    io.to(partnerId).emit('partner-left');
+    // Only notify partner if not silently disconnecting (e.g. ban/kick)
+    if (!opts.silent) {
+      io.to(partnerId).emit('partner-left');
+    }
     partners.delete(partnerId);
     partners.delete(id);
-    // Set both back to idle
-    socketStatus.set(id, 'idle');
+    // Set partner back to idle (they can search again)
     socketStatus.set(partnerId, 'idle');
+    // Only set initiator to idle if not being removed (kicked/banned)
+    if (!opts.removing) {
+      socketStatus.set(id, 'idle');
+    }
   }
 }
 
 function cleanQueue() {
-  // Remove stale entries: disconnected sockets, busy users, duplicates
+  // Remove stale entries: disconnected sockets, busy users, banned, kicked, duplicates
   const seen = new Set();
   waitingQueue = waitingQueue.filter(id => {
     if (seen.has(id)) return false;
@@ -430,7 +436,11 @@ function cleanQueue() {
     const s = io.sockets.sockets.get(id);
     if (!s) return false; // disconnected
     if (partners.has(id)) return false; // already matched
-    if (socketStatus.get(id) === 'busy') return false; // busy
+    const status = socketStatus.get(id);
+    if (status === 'busy' || status === 'banned' || status === 'kicked') return false;
+    // Also check if fingerprint is banned
+    const fp = socketFingerprint.get(id);
+    if (fp && blockedFingerprints.has(fp)) return false;
     return true;
   });
 }
@@ -439,6 +449,22 @@ function tryMatch(socket) {
   // Remove self from queue first
   removeFromQueue(socket.id);
 
+  // GUARD: If banned or kicked, don't match
+  const myStatus = socketStatus.get(socket.id);
+  if (myStatus === 'banned' || myStatus === 'kicked') {
+    console.log(`[match] ${socket.id} is ${myStatus}, skip matching`);
+    return;
+  }
+
+  // GUARD: Check fingerprint ban
+  const myFpCheck = socketFingerprint.get(socket.id);
+  if (myFpCheck && blockedFingerprints.has(myFpCheck)) {
+    console.log(`[match] ${socket.id} fingerprint is banned, skip matching`);
+    socket.emit('banned');
+    socket.disconnect(true);
+    return;
+  }
+
   // GUARD: If already has a partner, don't match again
   if (partners.has(socket.id)) {
     console.log(`[match] ${socket.id} already has partner, skip matching`);
@@ -446,7 +472,7 @@ function tryMatch(socket) {
   }
 
   // GUARD: If already busy, don't match
-  if (socketStatus.get(socket.id) === 'busy') {
+  if (myStatus === 'busy') {
     console.log(`[match] ${socket.id} is busy, skip matching`);
     return;
   }
@@ -593,6 +619,10 @@ app.post('/api/admin/ban', requireAdmin, async (req, res) => {
     const { fingerprint, reason, name, country, ip } = req.body;
     if (!fingerprint) return res.status(400).json({ error: 'fingerprint required' });
 
+    // 1. Add to blocked set FIRST (immediate effect — prevents re-matching)
+    blockedFingerprints.add(fingerprint);
+
+    // 2. Persist to DB
     await db.addBan({
       fullFingerprint: fingerprint,
       name: name || 'Unknown',
@@ -600,15 +630,16 @@ app.post('/api/admin/ban', requireAdmin, async (req, res) => {
       ip: ip || '',
       reason: reason || 'Manual ban by admin',
     });
-    blockedFingerprints.add(fingerprint);
 
-    // Kick them if online
+    // 3. Force-disconnect all sockets with this fingerprint
     let kicked = false;
     for (const [id, fp] of socketFingerprint) {
       if (fp === fingerprint) {
         const s = io.sockets.sockets.get(id);
         if (s) {
-          disconnectPair(id);
+          // Mark as removing so disconnectPair doesn't set them idle
+          socketStatus.set(id, 'banned');
+          disconnectPair(id, { removing: true });
           removeFromQueue(id);
           s.emit('banned');
           s.disconnect(true);
@@ -639,19 +670,39 @@ app.post('/api/admin/unban', requireAdmin, async (req, res) => {
   }
 });
 
-// Kick user
+// Kick user (by socketId or fingerprint)
 app.post('/api/admin/kick', requireAdmin, (req, res) => {
   try {
-    const { socketId } = req.body;
-    if (!socketId) return res.status(400).json({ error: 'socketId required' });
-    const s = io.sockets.sockets.get(socketId);
-    if (s) {
-      disconnectPair(socketId);
-      removeFromQueue(socketId);
-      s.emit('kicked');
-      s.disconnect(true);
-      console.log(`[admin] Kicked socket ${socketId}`);
-      res.json({ success: true, message: 'User kicked.' });
+    const { socketId, fingerprint } = req.body;
+
+    // Support kick by fingerprint too (more reliable than socketId which changes)
+    let targetIds = [];
+    if (fingerprint) {
+      for (const [id, fp] of socketFingerprint) {
+        if (fp === fingerprint) targetIds.push(id);
+      }
+    } else if (socketId) {
+      targetIds = [socketId];
+    } else {
+      return res.status(400).json({ error: 'socketId or fingerprint required' });
+    }
+
+    let kicked = 0;
+    for (const id of targetIds) {
+      const s = io.sockets.sockets.get(id);
+      if (s) {
+        socketStatus.set(id, 'kicked');
+        disconnectPair(id, { removing: true });
+        removeFromQueue(id);
+        s.emit('kicked');
+        s.disconnect(true);
+        kicked++;
+      }
+    }
+
+    if (kicked > 0) {
+      console.log(`[admin] Kicked ${kicked} socket(s)`);
+      res.json({ success: true, message: `Kicked ${kicked} user(s).` });
     } else {
       res.status(404).json({ error: 'Socket not found (user may have disconnected).' });
     }
@@ -687,6 +738,23 @@ app.get('/api/admin/db-status', requireAdmin, async (req, res) => {
   } catch (e) {
     res.json({ mode: 'supabase', status: 'error', message: e.message });
   }
+});
+
+// Server state debug endpoint (admin only)
+app.get('/api/admin/state', requireAdmin, (req, res) => {
+  const state = {
+    queueLength: waitingQueue.length,
+    queueIds: waitingQueue,
+    partnersCount: partners.size / 2,
+    partners: Object.fromEntries(partners),
+    blockedCount: blockedFingerprints.size,
+    connectedSockets: io.engine.clientsCount,
+    statuses: Object.fromEntries(socketStatus),
+    fingerprints: Object.fromEntries(
+      [...socketFingerprint].map(([id, fp]) => [id, fp.slice(0, 12) + '...'])
+    ),
+  };
+  res.json(state);
 });
 
 // Screenshot upload endpoint
@@ -800,6 +868,14 @@ io.on('connection', (socket) => {
       return;
     }
 
+    const status = socketStatus.get(socket.id);
+
+    // GUARD: Don't match if kicked or banned status
+    if (status === 'kicked' || status === 'banned') {
+      console.log(`[match] ${socket.id} is ${status}, ignoring find-partner`);
+      return;
+    }
+
     // GUARD: Don't match if already has a partner
     if (partners.has(socket.id)) {
       console.log(`[match] ${socket.id} already has partner, ignoring find-partner`);
@@ -807,7 +883,7 @@ io.on('connection', (socket) => {
     }
 
     // GUARD: Don't match if already busy
-    if (socketStatus.get(socket.id) === 'busy') {
+    if (status === 'busy') {
       console.log(`[match] ${socket.id} is busy, ignoring find-partner`);
       return;
     }
@@ -841,8 +917,9 @@ io.on('connection', (socket) => {
   });
 
   socket.on('skip', () => {
-    // GUARD: Can only skip if has a partner or searching
-    if (!partners.has(socket.id) && socketStatus.get(socket.id) !== 'searching') {
+    // GUARD: Can only skip if has a partner, searching, or idle
+    const status = socketStatus.get(socket.id);
+    if (!partners.has(socket.id) && status !== 'searching' && status !== 'idle') {
       return;
     }
     disconnectPair(socket.id);
@@ -917,6 +994,9 @@ io.on('connection', (socket) => {
     socket.emit('report-received', { totalReports: newCount, autoBanned });
 
     if (autoBanned && reportedFp) {
+      // Block immediately
+      blockedFingerprints.add(reportedFp);
+
       await db.addBan({
         fullFingerprint: reportedFp,
         name: reportedProfile.name,
@@ -924,17 +1004,26 @@ io.on('connection', (socket) => {
         ip: reportedIp,
         reason: `Auto-banned: ${newCount} reports`,
       });
-      blockedFingerprints.add(reportedFp);
 
+      // Disconnect the banned user
       const partnerSocket = io.sockets.sockets.get(partnerId);
       if (partnerSocket) {
-        disconnectPair(partnerId);
+        socketStatus.set(partnerId, 'banned');
+        // Break the pair silently — reporter will be handled below
+        partners.delete(partnerId);
+        partners.delete(socket.id);
         partnerSocket.emit('banned');
         partnerSocket.disconnect(true);
+      } else {
+        // Partner already gone, just clean up our side
+        partners.delete(socket.id);
       }
+    } else {
+      // Not auto-banned — just break the pair normally
+      disconnectPair(socket.id);
     }
 
-    disconnectPair(socket.id);
+    // Reporter goes back to searching
     socketStatus.set(socket.id, 'idle');
     tryMatch(socket);
   });

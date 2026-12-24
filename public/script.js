@@ -280,8 +280,16 @@ socket.on('signal', async (data) => {
 socket.on('partner-left', () => {
   log('The stranger disconnected.', 'sys');
   cleanupPeer();
+  chatLog.innerHTML = '';
+  resetMsgCount();
+  // Auto-search for a new partner
   setStatus('Finding someone new...', 'searching');
-  socket.emit('find-partner');
+  // Small delay to prevent race conditions with server-side cleanup
+  setTimeout(() => {
+    if (socket.connected && localStream) {
+      socket.emit('find-partner');
+    }
+  }, 500);
 });
 
 socket.on('banned', () => {
@@ -294,11 +302,12 @@ socket.on('banned', () => {
 });
 
 socket.on('kicked', () => {
+  socket.io.opts.reconnection = false; // stop auto-reconnect
   setStatus('Disconnected by admin', '');
   log('You have been disconnected by an administrator.', 'sys');
   cleanupPeer();
   setInCallUI(false);
-  startBtn.disabled = false;
+  startBtn.disabled = true; // can't start again after kick
   stopBtn.disabled = true;
 });
 
