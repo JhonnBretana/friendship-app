@@ -959,3 +959,4 @@ io.on('connection', (socket) => {
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+// Trigger redeploy 2026-12-24T19:30:55Z
