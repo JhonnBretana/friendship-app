@@ -175,10 +175,13 @@ function timeAgo(iso){
 }
 
 async function api(path,method='GET',body){
-  const opts={method,headers};
-  if(body)opts.body=JSON.stringify(body);
-  const r=await fetch(path,opts);
-  return r.json();
+  try{
+    const opts={method,headers};
+    if(body)opts.body=JSON.stringify(body);
+    const r=await fetch(path,opts);
+    if(!r.ok){const e=await r.json().catch(()=>({error:'Request failed'}));toast(e.error||'Error');return e;}
+    return r.json();
+  }catch(e){toast('Connection error');return{error:e.message};}
 }
 
 // TABS
@@ -215,7 +218,7 @@ async function loadOnline(){
     <td><span class="fp">${esc(u.fingerprint)}</span></td>
     <td>
       <button class="action-btn kick" onclick="kickUser('${u.socketId}')">Kick</button>
-      <button class="action-btn ban" onclick="banUser('${esc(u.fullFingerprint)}','${esc(u.name)}')">Ban</button>
+      <button class="action-btn ban" onclick="banUser('${esc(u.fullFingerprint)}','${esc(u.name)}','${esc(u.country)}')">Ban</button>
     </td>
   </tr>`).join('');
 }
@@ -232,7 +235,7 @@ async function loadReports(){
     <td><span class="reason-badge">${formatReason(r.reason)}</span></td>
     <td><strong>${r.totalReportsOnUser}</strong></td>
     <td>${r.autoBanned?'<span class="reason-badge auto-ban">YES</span>':'-'}</td>
-    <td>${!r.autoBanned?'<button class="action-btn ban" onclick="banUser(\''+esc(r.reported.fullFingerprint)+'\',\''+esc(r.reported.name)+'\')">Ban</button>':'-'}</td>
+    <td>${!r.autoBanned?'<button class="action-btn ban" onclick="banUser(\''+esc(r.reported.fullFingerprint)+'\',\''+esc(r.reported.name)+'\',\''+esc(r.reported.country||'')+'\')">Ban</button>':'-'}</td>
   </tr>`).join('');
 }
 
@@ -265,9 +268,9 @@ async function kickUser(socketId){
   toast(r.message||r.error);refreshAll();
 }
 
-async function banUser(fingerprint,name){
+async function banUser(fingerprint,name,country){
   if(!confirm('Ban '+(name||'this user')+'? They will not be able to reconnect.'))return;
-  const r=await api('/api/admin/ban','POST',{fingerprint,reason:'Banned by admin'});
+  const r=await api('/api/admin/ban','POST',{fingerprint,reason:'Banned by admin',name:name||'Unknown',country:country||''});
   toast(r.message||r.error);refreshAll();
 }
 

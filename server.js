@@ -168,7 +168,7 @@ app.get('/api/admin/banned', requireAdmin, (req, res) => {
 
 // Manual ban by fingerprint
 app.post('/api/admin/ban', requireAdmin, (req, res) => {
-  const { fingerprint, reason } = req.body;
+  const { fingerprint, reason, name, country } = req.body;
   if (!fingerprint) return res.status(400).json({ error: 'fingerprint required' });
 
   blockedFingerprints.add(fingerprint);
@@ -180,6 +180,8 @@ app.post('/api/admin/ban', requireAdmin, (req, res) => {
   persistentData.bannedProfiles.push({
     fingerprint: getShortFingerprint(fingerprint),
     fullFingerprint: fingerprint,
+    name: name || 'Unknown',
+    country: country || '',
     reason: reason || 'Manual ban by admin',
     bannedAt: new Date().toISOString(),
   });
