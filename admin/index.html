@@ -124,7 +124,7 @@ tr:hover td{background:rgba(255,255,255,0.015)}
   <div class="panel active" id="onlinePanel">
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Name</th><th>Country</th><th>Status</th><th>Partner</th><th>Reports</th><th>Fingerprint</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Name</th><th>Country</th><th>IP Address</th><th>Status</th><th>Partner</th><th>Reports</th><th>Actions</th></tr></thead>
         <tbody id="onlineBody"><tr><td colspan="7" class="empty-row">Loading...</td></tr></tbody>
       </table>
     </div>
@@ -134,7 +134,7 @@ tr:hover td{background:rgba(255,255,255,0.015)}
   <div class="panel" id="reportsPanel">
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Time</th><th>Reporter</th><th>Reported User</th><th>Reason</th><th>Total Reports</th><th>Auto-Banned</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Time</th><th>Reporter</th><th>Reported User</th><th>Reason</th><th>Evidence</th><th>Total Reports</th><th>Auto-Banned</th><th>Actions</th></tr></thead>
         <tbody id="reportsBody"><tr><td colspan="7" class="empty-row">Loading...</td></tr></tbody>
       </table>
     </div>
@@ -144,7 +144,7 @@ tr:hover td{background:rgba(255,255,255,0.015)}
   <div class="panel" id="bannedPanel">
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Name</th><th>Country</th><th>Reason</th><th>Banned At</th><th>Fingerprint</th><th>Actions</th></tr></thead>
+        <thead><tr><th>Name</th><th>Country</th><th>IP Address</th><th>Reason</th><th>Banned At</th><th>Actions</th></tr></thead>
         <tbody id="bannedBody"><tr><td colspan="6" class="empty-row">Loading...</td></tr></tbody>
       </table>
     </div>
@@ -212,10 +212,10 @@ async function loadOnline(){
   body.innerHTML=users.map(u=>`<tr>
     <td><strong>${esc(u.name)}</strong></td>
     <td><span class="country-flag">${flag(u.country)}</span>${COUNTRIES[u.country]||u.country||'-'}</td>
+    <td><span class="fp">${esc(u.ip||'hidden')}</span></td>
     <td><span class="status-badge ${u.status}">${u.status}</span></td>
     <td>${u.partner?esc(u.partner):'-'}</td>
     <td>${u.reports>0?'<span style="color:var(--red);font-weight:700">'+u.reports+'</span>':'0'}</td>
-    <td><span class="fp">${esc(u.fingerprint)}</span></td>
     <td>
       <button class="action-btn kick" onclick="kickUser('${u.socketId}')">Kick</button>
       <button class="action-btn ban" onclick="banUser('${esc(u.fullFingerprint)}','${esc(u.name)}','${esc(u.country)}')">Ban</button>
@@ -231,8 +231,9 @@ async function loadReports(){
   body.innerHTML=reports.map(r=>`<tr>
     <td><span class="time" title="${r.timestamp}">${timeAgo(r.timestamp)}</span></td>
     <td>${flag(r.reporter.country)} ${esc(r.reporter.name)}</td>
-    <td><strong>${flag(r.reported.country)} ${esc(r.reported.name)}</strong></td>
+    <td><strong>${flag(r.reported.country)} ${esc(r.reported.name)}</strong><br><span class="fp">${esc(r.reported.ip||'')}</span></td>
     <td><span class="reason-badge">${formatReason(r.reason)}</span></td>
+    <td>${r.screenshotUrl?'<a href="'+esc(r.screenshotUrl)+'" target="_blank" style="color:var(--blue)">View</a>':'-'}</td>
     <td><strong>${r.totalReportsOnUser}</strong></td>
     <td>${r.autoBanned?'<span class="reason-badge auto-ban">YES</span>':'-'}</td>
     <td>${!r.autoBanned?'<button class="action-btn ban" onclick="banUser(\''+esc(r.reported.fullFingerprint)+'\',\''+esc(r.reported.name)+'\',\''+esc(r.reported.country||'')+'\')">Ban</button>':'-'}</td>
@@ -247,9 +248,9 @@ async function loadBanned(){
   body.innerHTML=list.map(b=>`<tr>
     <td>${esc(b.name||'-')}</td>
     <td>${b.country?flag(b.country)+' '+(COUNTRIES[b.country]||b.country):'-'}</td>
+    <td><span class="fp">${esc(b.ip||'N/A')}</span></td>
     <td>${esc(b.reason)}</td>
     <td><span class="time">${b.bannedAt?timeAgo(b.bannedAt):'-'}</span></td>
-    <td><span class="fp">${esc(b.fingerprint)}</span></td>
     <td><button class="action-btn unban" onclick="unbanUser('${esc(b.fullFingerprint)}')">Unban</button></td>
   </tr>`).join('');
 }

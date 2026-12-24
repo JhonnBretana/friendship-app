@@ -274,14 +274,41 @@ reportBtn.addEventListener('click', () => {
   reportDialog.showModal();
 });
 
+function captureVideoScreenshot() {
+  try {
+    const video = remoteVideo;
+    if (!video || !video.videoWidth) return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(video, 0, 0);
+    return canvas.toDataURL('image/png', 0.7);
+  } catch (e) {
+    console.error('Screenshot capture failed:', e);
+    return null;
+  }
+}
+
+reportBtn.addEventListener('click', () => {
+  // Capture screenshot BEFORE opening dialog (while video is still active)
+  window._reportScreenshot = captureVideoScreenshot();
+  reportDialog.showModal();
+});
+
 reportDialog.addEventListener('close', () => {
   if (reportDialog.returnValue === 'confirm') {
-    socket.emit('report-partner', reportReason.value);
-    log('Report submitted. Finding a new match...', 'sys');
+    const reportData = {
+      reason: reportReason.value,
+      screenshot: window._reportScreenshot || null,
+    };
+    socket.emit('report-partner', reportData);
+    log('Report submitted with evidence. Finding a new match...', 'sys');
     cleanupPeer();
     chatLog.innerHTML = '';
     resetMsgCount();
   }
+  window._reportScreenshot = null;
 });
 
 chatForm.addEventListener('submit', (e) => {
