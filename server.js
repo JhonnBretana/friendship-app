@@ -6,10 +6,91 @@ const fs = require('fs');
 const { Server } = require('socket.io');
 const crypto = require('crypto');
 const { createClient } = require('@supabase/supabase-js');
+const helmet = require('helmet');
+const { rateLimit } = require('express-rate-limit');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+
+// ================================================================
+// SECURITY CONFIGURATION
+// ================================================================
+
+// Secure HTTP headers (XSS protection, content-type sniffing, etc.)
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'", "'unsafe-inline'"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      imgSrc: ["'self'", "data:", "blob:", "https://*.supabase.co"],
+      connectSrc: ["'self'", "wss:", "ws:", "https://*.supabase.co"],
+      mediaSrc: ["'self'", "blob:"],
+    }
+  },
+  crossOriginEmbedderPolicy: false,
+}));
+
+// Rate limiting — general API (100 requests per 15 min per IP)
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 100,
+  message: { error: 'Too many requests, please try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Stricter rate limit for admin login attempts (20 per 15 min)
+const adminLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  message: { error: 'Too many admin attempts. Try again later.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Stricter rate limit for report submissions (10 per 5 min per IP)
+const reportLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  max: 10,
+  message: { error: 'Too many reports. Please wait before reporting again.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Apply rate limiters
+app.use('/api/', apiLimiter);
+app.use('/admin', adminLimiter);
+
+// Hide Express server identity
+app.disable('x-powered-by');
+
+// Trust first proxy (for accurate IP behind reverse proxies like Railway/Render)
+app.set('trust proxy', 1);
+
+// CORS — allow your domain (update ALLOWED_ORIGINS for production)
+const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(',')
+  : ['*'];
+
+const io = new Server(server, {
+  cors: {
+    origin: ALLOWED_ORIGINS.includes('*') ? '*' : ALLOWED_ORIGINS,
+    methods: ['GET', 'POST'],
+  }
+});
+
+// Input sanitization helper — strip HTML/script tags from user input
+function sanitize(str) {
+  if (typeof str !== 'string') return '';
+  return str
+    .replace(/[<>]/g, '')         // remove angle brackets
+    .replace(/javascript:/gi, '') // remove javascript: protocol
+    .replace(/on\w+\s*=/gi, '')   // remove inline event handlers
+    .trim()
+    .slice(0, 500);               // limit length
+}
 
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
@@ -423,12 +504,39 @@ app.post('/api/admin/upload-screenshot', requireAdmin, async (req, res) => {
 // SOCKET.IO
 // ================================================================
 
+// Socket-level rate limiting
+const socketEventCounts = new Map();
+
+function checkSocketRate(socketId, maxEvents = 60, windowSec = 10) {
+  const now = Date.now();
+  let record = socketEventCounts.get(socketId);
+  if (!record) {
+    record = { count: 0, start: now };
+    socketEventCounts.set(socketId, record);
+  }
+  if (now - record.start > windowSec * 1000) {
+    record.count = 0;
+    record.start = now;
+  }
+  record.count++;
+  return record.count <= maxEvents;
+}
+
 io.on('connection', (socket) => {
   const fp = fingerprintFor(socket);
   const rawIp = getRawIp(socket);
   socketFingerprint.set(socket.id, fp);
   socketIp.set(socket.id, rawIp);
   broadcastOnlineCount();
+
+  // Rate limit all socket events
+  socket.use((packet, next) => {
+    if (!checkSocketRate(socket.id)) {
+      console.log(`[SECURITY] Rate limited socket ${socket.id} (${rawIp})`);
+      return next(new Error('Rate limited'));
+    }
+    next();
+  });
 
   if (blockedFingerprints.has(fp)) {
     socket.emit('banned');
@@ -439,8 +547,8 @@ io.on('connection', (socket) => {
   socket.on('set-profile', (data) => {
     if (data && typeof data.name === 'string' && typeof data.country === 'string') {
       socketProfile.set(socket.id, {
-        name: data.name.slice(0, 24) || 'Stranger',
-        country: data.country.slice(0, 4),
+        name: sanitize(data.name).slice(0, 24) || 'Stranger',
+        country: sanitize(data.country).slice(0, 4),
       });
     }
   });
@@ -465,7 +573,7 @@ io.on('connection', (socket) => {
   socket.on('chat-message', (text) => {
     const partnerId = partners.get(socket.id);
     if (partnerId && typeof text === 'string') {
-      io.to(partnerId).emit('chat-message', text.slice(0, 1000));
+      io.to(partnerId).emit('chat-message', sanitize(text).slice(0, 1000));
     }
   });
 
@@ -478,7 +586,7 @@ io.on('connection', (socket) => {
     const partnerId = partners.get(socket.id);
     if (!partnerId) return;
 
-    const reason = typeof data === 'string' ? data : (data?.reason || 'other');
+    const reason = sanitize(typeof data === 'string' ? data : (data?.reason || 'other'));
     const screenshot = typeof data === 'object' ? data.screenshot : null;
 
     const count = (reportsBySocket.get(partnerId) || 0) + 1;
@@ -550,6 +658,7 @@ io.on('connection', (socket) => {
     socketFingerprint.delete(socket.id);
     socketProfile.delete(socket.id);
     socketIp.delete(socket.id);
+    socketEventCounts.delete(socket.id);
     broadcastOnlineCount();
   });
 });
