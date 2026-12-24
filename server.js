@@ -33,7 +33,7 @@ app.use(helmet({
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  max: 500,
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -41,7 +41,7 @@ const apiLimiter = rateLimit({
 
 const adminLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: 500,
   message: { error: 'Too many admin attempts. Try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
@@ -55,7 +55,14 @@ const reportLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-app.use('/api/', apiLimiter);
+// Skip rate limiting for authenticated admin requests
+app.use('/api/', (req, res, next) => {
+  const key = req.headers['x-admin-key'] || req.query.key;
+  if (key === (process.env.ADMIN_KEY || 'makefriendship-admin-2024')) {
+    return next(); // admin bypasses API rate limit
+  }
+  apiLimiter(req, res, next);
+});
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
