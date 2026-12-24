@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MakeFriendship</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header>
+    <h1>MakeFriendship</h1>
+    <span id="status">Idle</span>
+  </header>
+
+  <main>
+    <div class="video-grid">
+      <div class="video-wrap">
+        <video id="localVideo" autoplay muted playsinline></video>
+        <span class="label">You</span>
+      </div>
+      <div class="video-wrap">
+        <video id="remoteVideo" autoplay playsinline></video>
+        <span class="label">Stranger</span>
+      </div>
+    </div>
+
+    <div class="controls">
+      <button id="startBtn">Start</button>
+      <button id="skipBtn" disabled>Next</button>
+      <button id="reportBtn" disabled>Report</button>
+      <button id="stopBtn" disabled>Stop</button>
+    </div>
+
+    <div class="chat-panel">
+      <div id="chatLog"></div>
+      <form id="chatForm">
+        <input id="chatInput" autocomplete="off" placeholder="Say something..." disabled />
+        <button type="submit" id="sendBtn" disabled>Send</button>
+      </form>
+    </div>
+  </main>
+
+  <dialog id="reportDialog">
+    <form method="dialog">
+      <h3>Report this user</h3>
+      <select id="reportReason">
+        <option value="inappropriate_content">Inappropriate / sexual content</option>
+        <option value="harassment">Harassment or abuse</option>
+        <option value="minor_concern">Appears to be a minor</option>
+        <option value="other">Other</option>
+      </select>
+      <div class="dialog-actions">
+        <button value="cancel">Cancel</button>
+        <button id="confirmReport" value="confirm">Submit Report</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
