@@ -344,9 +344,34 @@ const reportCountByFingerprint = new Map(); // fingerprint -> cumulative report 
 
 const REPORT_BAN_THRESHOLD = 3;
 
-// Load banned fingerprints from Supabase on startup
+// Load banned fingerprints from Supabase on startup + test connectivity
 (async () => {
   if (useSupabase) {
+    // Test DB connectivity
+    try {
+      const { data, error } = await supabase.from('reports').select('id', { count: 'exact', head: true });
+      if (error) {
+        console.error('[DB] ⚠️  Supabase reports table error:', error.message);
+        console.error('[DB] ⚠️  Make sure you ran supabase-setup.sql in Supabase SQL Editor!');
+        console.error('[DB] ⚠️  RLS policies must be set for anon key access.');
+      } else {
+        console.log('[DB] ✅ Supabase reports table accessible');
+      }
+    } catch (e) {
+      console.error('[DB] ⚠️  Cannot connect to Supabase:', e.message);
+    }
+
+    try {
+      const { data, error } = await supabase.from('banned_users').select('id', { count: 'exact', head: true });
+      if (error) {
+        console.error('[DB] ⚠️  Supabase banned_users table error:', error.message);
+      } else {
+        console.log('[DB] ✅ Supabase banned_users table accessible');
+      }
+    } catch (e) {
+      console.error('[DB] ⚠️  Cannot reach banned_users:', e.message);
+    }
+
     const fps = await db.loadBannedFingerprints();
     fps.forEach(fp => blockedFingerprints.add(fp));
     console.log(`[DB] Loaded ${fps.length} banned fingerprints from Supabase`);
@@ -633,6 +658,26 @@ app.post('/api/admin/kick', requireAdmin, (req, res) => {
   } catch (e) {
     console.error('[admin] kick error:', e.message);
     res.status(500).json({ error: 'Kick failed: ' + e.message });
+  }
+});
+
+// DB health check endpoint
+app.get('/api/admin/db-status', requireAdmin, async (req, res) => {
+  if (!useSupabase) {
+    return res.json({ mode: 'local', status: 'ok', message: 'Using local data.json fallback' });
+  }
+  try {
+    const { count: reportCount, error: rErr } = await supabase.from('reports').select('*', { count: 'exact', head: true });
+    const { count: banCount, error: bErr } = await supabase.from('banned_users').select('*', { count: 'exact', head: true });
+    if (rErr || bErr) {
+      return res.json({ mode: 'supabase', status: 'error',
+        reportsError: rErr?.message || null,
+        bannedError: bErr?.message || null,
+        message: 'DB tables may not exist or RLS policies missing. Run supabase-setup.sql!' });
+    }
+    res.json({ mode: 'supabase', status: 'ok', reportCount, banCount });
+  } catch (e) {
+    res.json({ mode: 'supabase', status: 'error', message: e.message });
   }
 });
 

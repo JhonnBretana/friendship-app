@@ -222,7 +222,7 @@ async function loadOnline(){
     <td>${u.reports>0?'<span style="color:var(--red);font-weight:700">'+u.reports+'</span>':'0'}</td>
     <td>
       <button class="action-btn kick" onclick="kickUser('${u.socketId}')">Kick</button>
-      <button class="action-btn ban" onclick="banUserFull(${JSON.stringify({fp:u.fullFingerprint,name:u.name,country:u.country,ip:u.ip}).replace(/"/g,'&quot;')})">Ban</button>
+      <button class="action-btn ban" data-fp="${esc(u.fullFingerprint)}" data-name="${esc(u.name)}" data-country="${esc(u.country||'')}" data-ip="${esc(u.ip||'')}" onclick="banFromBtn(this)">Ban</button>
     </td>
   </tr>`;}).join('');
 }
@@ -279,8 +279,8 @@ async function banUser(fingerprint,name,country,ip){
   toast(r.message||r.error);refreshAll();
 }
 
-async function banUserFull(data){
-  banUser(data.fp, data.name, data.country, data.ip);
+function banFromBtn(btn){
+  banUser(btn.dataset.fp, btn.dataset.name, btn.dataset.country, btn.dataset.ip);
 }
 
 async function unbanUser(fingerprint){
@@ -290,11 +290,27 @@ async function unbanUser(fingerprint){
 }
 
 // REFRESH
+async function checkDbStatus(){
+  try {
+    const d=await api('/api/admin/db-status');
+    const badge=document.querySelector('.topbar .badge');
+    if(d.status==='ok'){
+      badge.textContent='DB: '+d.mode.toUpperCase()+' ✓';
+      badge.style.background='var(--teal-dim)';badge.style.color='var(--teal)';
+    } else {
+      badge.textContent='DB ERROR';
+      badge.style.background='var(--red-dim)';badge.style.color='var(--red)';
+      console.error('DB Status:',d);
+    }
+  }catch(e){}
+}
+
 async function refreshAll(){
   await Promise.all([loadStats(),loadOnline(),loadReports(),loadBanned()]);
 }
 
-// Auto-refresh every 5 seconds
+// Initial load + auto-refresh every 5 seconds
+checkDbStatus();
 refreshAll();
 setInterval(refreshAll,5000);
 </script>

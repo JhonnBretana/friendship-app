@@ -1,22 +1,73 @@
 // === ONE TAB ONLY — block multiple tabs in same browser ===
 const TAB_ID = Date.now() + '-' + Math.random().toString(36).slice(2);
-localStorage.setItem('makefriendship-active-tab', TAB_ID);
+let isTabBlocked = false;
 
+function blockThisTab() {
+  if (isTabBlocked) return;
+  isTabBlocked = true;
+  document.body.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:center;height:100vh;background:#0a0a12;color:#f0f0f8;font-family:Inter,system-ui,sans-serif;text-align:center;padding:20px">
+      <div>
+        <h1 style="font-size:28px;margin-bottom:12px">Session Active Elsewhere</h1>
+        <p style="color:#8888aa;font-size:16px">MakeFriendship is already open in another tab.<br>Please close this tab and use the other one.</p>
+        <button onclick="location.reload()" style="margin-top:20px;padding:10px 24px;border:1px solid rgba(255,255,255,0.2);border-radius:8px;background:rgba(255,255,255,0.05);color:#f0f0f8;font-size:14px;cursor:pointer">Retry</button>
+      </div>
+    </div>`;
+  try {
+    if (typeof socket !== 'undefined' && socket.connected) {
+      socket.io.opts.reconnection = false;
+      socket.disconnect();
+    }
+  } catch(e) {}
+}
+
+// Check if another tab is already active (with heartbeat staleness check)
+(function checkExistingTab() {
+  const existingTab = localStorage.getItem('mf-tab-id');
+  const existingTime = parseInt(localStorage.getItem('mf-tab-time') || '0');
+  const isStale = (Date.now() - existingTime) > 8000; // 8s = tab crashed/closed
+  if (existingTab && !isStale) {
+    blockThisTab();
+  }
+})();
+
+// Claim this tab
+localStorage.setItem('mf-tab-id', TAB_ID);
+localStorage.setItem('mf-tab-time', Date.now().toString());
+
+// Heartbeat: keep claim fresh + detect if another tab stole ownership
+const _tabHeartbeat = setInterval(() => {
+  if (isTabBlocked) { clearInterval(_tabHeartbeat); return; }
+  const current = localStorage.getItem('mf-tab-id');
+  if (current !== TAB_ID) {
+    blockThisTab();
+    clearInterval(_tabHeartbeat);
+    return;
+  }
+  localStorage.setItem('mf-tab-time', Date.now().toString());
+}, 2000);
+
+// Listen for other tabs stealing ownership
 window.addEventListener('storage', (e) => {
-  if (e.key === 'makefriendship-active-tab' && e.newValue !== TAB_ID) {
-    // Another tab opened — disable this one
-    document.body.innerHTML = `
-      <div style="display:flex;align-items:center;justify-content:center;height:100vh;background:#0a0a12;color:#f0f0f8;font-family:Inter,system-ui,sans-serif;text-align:center;padding:20px">
-        <div>
-          <h1 style="font-size:28px;margin-bottom:12px">Session Active Elsewhere</h1>
-          <p style="color:#8888aa;font-size:16px">MakeFriendship is already open in another tab.<br>Close this tab and use the other one.</p>
-        </div>
-      </div>`;
-    if (typeof socket !== 'undefined') socket.disconnect();
+  if (e.key === 'mf-tab-id' && e.newValue && e.newValue !== TAB_ID) {
+    blockThisTab();
   }
 });
 
-const socket = io({ reconnection: true, reconnectionAttempts: 5 });
+// Cleanup on tab close
+window.addEventListener('beforeunload', () => {
+  if (localStorage.getItem('mf-tab-id') === TAB_ID) {
+    localStorage.removeItem('mf-tab-id');
+    localStorage.removeItem('mf-tab-time');
+  }
+});
+
+// Stop everything if blocked
+if (isTabBlocked) {
+  throw new Error('blocked');
+}
+
+const socket = io({ reconnection: true, reconnectionAttempts: 3, reconnectionDelay: 2000 });
 
 // Country code -> flag + name map
 const COUNTRIES = {
