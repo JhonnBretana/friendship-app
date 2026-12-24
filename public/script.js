@@ -14,6 +14,11 @@ const chatLog = document.getElementById('chatLog');
 const reportDialog = document.getElementById('reportDialog');
 const confirmReport = document.getElementById('confirmReport');
 const reportReason = document.getElementById('reportReason');
+const onlineNum = document.getElementById('onlineNum');
+const localPlaceholder = document.getElementById('localPlaceholder');
+const remotePlaceholder = document.getElementById('remotePlaceholder');
+const localWrap = document.getElementById('localWrap');
+const remoteWrap = document.getElementById('remoteWrap');
 
 let localStream = null;
 let pc = null;
@@ -41,12 +46,22 @@ function setInCallUI(active) {
   reportBtn.disabled = !active;
   chatInput.disabled = !active;
   sendBtn.disabled = !active;
+
+  if (active) {
+    remotePlaceholder.classList.add('hidden');
+    remoteWrap.classList.add('connected');
+  } else {
+    remotePlaceholder.classList.remove('hidden');
+    remoteWrap.classList.remove('connected');
+  }
 }
 
 async function getLocalMedia() {
   if (localStream) return localStream;
   localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
   localVideo.srcObject = localStream;
+  localPlaceholder.classList.add('hidden');
+  localWrap.classList.add('connected');
   return localStream;
 }
 
@@ -84,6 +99,11 @@ async function startAsInitiator() {
 function startAsReceiver() {
   pc = createPeerConnection();
 }
+
+// Online count
+socket.on('online-count', (count) => {
+  onlineNum.textContent = count;
+});
 
 socket.on('waiting', () => {
   setStatus('Waiting for a stranger...');
@@ -173,6 +193,8 @@ stopBtn.addEventListener('click', () => {
     localStream.getTracks().forEach((t) => t.stop());
     localStream = null;
     localVideo.srcObject = null;
+    localPlaceholder.classList.remove('hidden');
+    localWrap.classList.remove('connected');
   }
 });
 

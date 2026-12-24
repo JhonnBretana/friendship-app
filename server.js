@@ -62,9 +62,14 @@ function tryMatch(socket) {
   socket.emit('waiting');
 }
 
+function broadcastOnlineCount() {
+  io.emit('online-count', io.engine.clientsCount);
+}
+
 io.on('connection', (socket) => {
   const fp = fingerprintFor(socket);
   socketFingerprint.set(socket.id, fp);
+  broadcastOnlineCount();
 
   if (blockedFingerprints.has(fp)) {
     socket.emit('banned');
@@ -136,6 +141,7 @@ io.on('connection', (socket) => {
     disconnectPair(socket.id);
     removeFromQueue(socket.id);
     socketFingerprint.delete(socket.id);
+    broadcastOnlineCount();
   });
 });
 
