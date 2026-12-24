@@ -16,6 +16,7 @@ const partners = new Map();          // socket.id -> partner socket.id
 const reportsBySocket = new Map();   // socket.id -> count of reports received
 const blockedFingerprints = new Set(); // simple IP-based ban list (persists for server lifetime)
 const socketFingerprint = new Map(); // socket.id -> fingerprint (hashed IP)
+const socketProfile = new Map();     // socket.id -> { name, country }
 
 const REPORT_BAN_THRESHOLD = 3; // auto-ban after this many distinct reports
 
@@ -51,9 +52,10 @@ function tryMatch(socket) {
     partners.set(socket.id, candidateId);
     partners.set(candidateId, socket.id);
 
-    const initiatorId = socket.id; // this socket creates the WebRTC offer
-    io.to(candidateId).emit('matched', { initiator: false });
-    socket.emit('matched', { initiator: true });
+    const myProfile = socketProfile.get(socket.id) || { name: 'Stranger', country: '' };
+    const theirProfile = socketProfile.get(candidateId) || { name: 'Stranger', country: '' };
+    io.to(candidateId).emit('matched', { initiator: false, partner: myProfile });
+    socket.emit('matched', { initiator: true, partner: theirProfile });
     return;
   }
 
@@ -76,6 +78,15 @@ io.on('connection', (socket) => {
     socket.disconnect(true);
     return;
   }
+
+  socket.on('set-profile', (data) => {
+    if (data && typeof data.name === 'string' && typeof data.country === 'string') {
+      socketProfile.set(socket.id, {
+        name: data.name.slice(0, 24) || 'Stranger',
+        country: data.country.slice(0, 4),
+      });
+    }
+  });
 
   socket.on('find-partner', () => {
     const fp2 = socketFingerprint.get(socket.id);
@@ -141,6 +152,7 @@ io.on('connection', (socket) => {
     disconnectPair(socket.id);
     removeFromQueue(socket.id);
     socketFingerprint.delete(socket.id);
+    socketProfile.delete(socket.id);
     broadcastOnlineCount();
   });
 });

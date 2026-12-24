@@ -1,5 +1,26 @@
 const socket = io();
 
+// Country code -> flag + name map
+const COUNTRIES = {
+  AF:'Afghanistan',AL:'Albania',DZ:'Algeria',AR:'Argentina',AU:'Australia',AT:'Austria',
+  BD:'Bangladesh',BE:'Belgium',BR:'Brazil',KH:'Cambodia',CA:'Canada',CL:'Chile',
+  CN:'China',CO:'Colombia',HR:'Croatia',CZ:'Czech Republic',DK:'Denmark',EG:'Egypt',
+  FI:'Finland',FR:'France',DE:'Germany',GH:'Ghana',GR:'Greece',HK:'Hong Kong',
+  HU:'Hungary',IN:'India',ID:'Indonesia',IR:'Iran',IQ:'Iraq',IE:'Ireland',IL:'Israel',
+  IT:'Italy',JP:'Japan',JO:'Jordan',KE:'Kenya',KR:'South Korea',KW:'Kuwait',
+  MY:'Malaysia',MX:'Mexico',MA:'Morocco',MM:'Myanmar',NP:'Nepal',NL:'Netherlands',
+  NZ:'New Zealand',NG:'Nigeria',NO:'Norway',PK:'Pakistan',PE:'Peru',PH:'Philippines',
+  PL:'Poland',PT:'Portugal',QA:'Qatar',RO:'Romania',RU:'Russia',SA:'Saudi Arabia',
+  SG:'Singapore',ZA:'South Africa',ES:'Spain',LK:'Sri Lanka',SE:'Sweden',CH:'Switzerland',
+  TW:'Taiwan',TH:'Thailand',TR:'Turkey',UA:'Ukraine',AE:'UAE',GB:'UK',US:'USA',VN:'Vietnam'
+};
+
+function countryFlag(code) {
+  if (!code) return '';
+  return String.fromCodePoint(...[...code.toUpperCase()].map(c => 0x1F1E6 + c.charCodeAt(0) - 65));
+}
+
+// DOM
 const localVideo = document.getElementById('localVideo');
 const remoteVideo = document.getElementById('remoteVideo');
 const statusEl = document.getElementById('status');
@@ -21,16 +42,44 @@ const localPlaceholder = document.getElementById('localPlaceholder');
 const remotePlaceholder = document.getElementById('remotePlaceholder');
 const localWrap = document.getElementById('localWrap');
 const remoteWrap = document.getElementById('remoteWrap');
+const localLabel = document.getElementById('localLabel');
+const remoteLabel = document.getElementById('remoteLabel');
+
+// Welcome screen
+const welcomeOverlay = document.getElementById('welcomeOverlay');
+const enterBtn = document.getElementById('enterBtn');
+const userNameInput = document.getElementById('userName');
+const userCountrySelect = document.getElementById('userCountry');
 
 let localStream = null;
 let pc = null;
 let inCall = false;
 let msgCount = 0;
+let myName = '';
+let myCountry = '';
 
 const ICE_SERVERS = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
 };
 
+// === WELCOME FORM LOGIC ===
+function checkForm() {
+  const nameOk = userNameInput.value.trim().length >= 1;
+  const countryOk = userCountrySelect.value !== '';
+  enterBtn.disabled = !(nameOk && countryOk);
+}
+userNameInput.addEventListener('input', checkForm);
+userCountrySelect.addEventListener('change', checkForm);
+
+enterBtn.addEventListener('click', () => {
+  myName = userNameInput.value.trim().slice(0, 24);
+  myCountry = userCountrySelect.value;
+  socket.emit('set-profile', { name: myName, country: myCountry });
+  localLabel.textContent = myName;
+  welcomeOverlay.classList.add('hidden');
+});
+
+// === UTILS ===
 function log(text, cls = 'sys') {
   const div = document.createElement('div');
   div.className = cls;
@@ -57,6 +106,7 @@ function setInCallUI(active) {
   } else {
     remotePlaceholder.classList.remove('hidden');
     remoteWrap.classList.remove('connected');
+    remoteLabel.textContent = 'Stranger';
   }
 }
 
@@ -118,11 +168,21 @@ socket.on('waiting', () => {
   setStatus('Searching for someone...', 'searching');
 });
 
-socket.on('matched', async ({ initiator }) => {
+socket.on('matched', async ({ initiator, partner }) => {
   setStatus('Connected', 'active');
-  log('You are now chatting with a stranger.', 'sys');
+
+  // Show partner info
+  const pName = partner?.name || 'Stranger';
+  const pCountry = partner?.country || '';
+  const flag = countryFlag(pCountry);
+  const countryName = COUNTRIES[pCountry] || '';
+  const labelText = countryName ? `${pName} ${flag} ${countryName}` : pName;
+  remoteLabel.textContent = labelText;
+
+  log(`Connected with ${pName}${countryName ? ' from ' + countryName : ''}.`, 'sys');
   setInCallUI(true);
   resetMsgCount();
+
   if (initiator) {
     await startAsInitiator();
   } else {
@@ -229,7 +289,7 @@ chatForm.addEventListener('submit', (e) => {
   const text = chatInput.value.trim();
   if (!text) return;
   socket.emit('chat-message', text);
-  log(`You: ${text}`, 'me');
+  log(`${myName}: ${text}`, 'me');
   chatInput.value = '';
 });
 
