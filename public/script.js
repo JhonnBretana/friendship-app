@@ -3,6 +3,7 @@ const socket = io();
 const localVideo = document.getElementById('localVideo');
 const remoteVideo = document.getElementById('remoteVideo');
 const statusEl = document.getElementById('status');
+const statusText = document.getElementById('statusText');
 const startBtn = document.getElementById('startBtn');
 const skipBtn = document.getElementById('skipBtn');
 const reportBtn = document.getElementById('reportBtn');
@@ -11,6 +12,7 @@ const chatForm = document.getElementById('chatForm');
 const chatInput = document.getElementById('chatInput');
 const sendBtn = document.getElementById('sendBtn');
 const chatLog = document.getElementById('chatLog');
+const chatBadge = document.getElementById('chatBadge');
 const reportDialog = document.getElementById('reportDialog');
 const confirmReport = document.getElementById('confirmReport');
 const reportReason = document.getElementById('reportReason');
@@ -23,6 +25,7 @@ const remoteWrap = document.getElementById('remoteWrap');
 let localStream = null;
 let pc = null;
 let inCall = false;
+let msgCount = 0;
 
 const ICE_SERVERS = {
   iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
@@ -36,8 +39,9 @@ function log(text, cls = 'sys') {
   chatLog.scrollTop = chatLog.scrollHeight;
 }
 
-function setStatus(text) {
-  statusEl.textContent = text;
+function setStatus(text, state = '') {
+  statusText.textContent = text;
+  statusEl.className = state;
 }
 
 function setInCallUI(active) {
@@ -56,6 +60,12 @@ function setInCallUI(active) {
   }
 }
 
+function resetMsgCount() {
+  msgCount = 0;
+  chatBadge.textContent = '0';
+  chatBadge.classList.remove('show');
+}
+
 async function getLocalMedia() {
   if (localStream) return localStream;
   localStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
@@ -67,7 +77,6 @@ async function getLocalMedia() {
 
 function createPeerConnection() {
   const connection = new RTCPeerConnection(ICE_SERVERS);
-
   localStream.getTracks().forEach((track) => connection.addTrack(track, localStream));
 
   connection.ontrack = (event) => {
@@ -106,13 +115,14 @@ socket.on('online-count', (count) => {
 });
 
 socket.on('waiting', () => {
-  setStatus('Waiting for a stranger...');
+  setStatus('Searching for someone...', 'searching');
 });
 
 socket.on('matched', async ({ initiator }) => {
-  setStatus('Connected to a stranger');
+  setStatus('Connected', 'active');
   log('You are now chatting with a stranger.', 'sys');
   setInCallUI(true);
+  resetMsgCount();
   if (initiator) {
     await startAsInitiator();
   } else {
@@ -141,12 +151,12 @@ socket.on('signal', async (data) => {
 socket.on('partner-left', () => {
   log('The stranger disconnected.', 'sys');
   cleanupPeer();
-  setStatus('Partner left. Finding a new match...');
+  setStatus('Finding someone new...', 'searching');
   socket.emit('find-partner');
 });
 
 socket.on('banned', () => {
-  setStatus('You have been removed from this service due to multiple reports.');
+  setStatus('Removed from service', '');
   log('You have been banned due to repeated reports from other users.', 'sys');
   cleanupPeer();
   setInCallUI(false);
@@ -171,14 +181,15 @@ startBtn.addEventListener('click', async () => {
   }
   startBtn.disabled = true;
   stopBtn.disabled = false;
-  setStatus('Looking for a match...');
+  setStatus('Looking for a match...', 'searching');
   socket.emit('find-partner');
 });
 
 skipBtn.addEventListener('click', () => {
   cleanupPeer();
-  setStatus('Skipping...');
+  setStatus('Skipping...', 'searching');
   chatLog.innerHTML = '';
+  resetMsgCount();
   socket.emit('skip');
 });
 
@@ -187,8 +198,9 @@ stopBtn.addEventListener('click', () => {
   cleanupPeer();
   startBtn.disabled = false;
   stopBtn.disabled = true;
-  setStatus('Idle');
+  setStatus('Ready to connect', '');
   chatLog.innerHTML = '';
+  resetMsgCount();
   if (localStream) {
     localStream.getTracks().forEach((t) => t.stop());
     localStream = null;
@@ -208,6 +220,7 @@ reportDialog.addEventListener('close', () => {
     log('Report submitted. Finding a new match...', 'sys');
     cleanupPeer();
     chatLog.innerHTML = '';
+    resetMsgCount();
   }
 });
 
@@ -222,4 +235,7 @@ chatForm.addEventListener('submit', (e) => {
 
 socket.on('chat-message', (text) => {
   log(`Stranger: ${text}`, 'them');
+  msgCount++;
+  chatBadge.textContent = msgCount;
+  chatBadge.classList.add('show');
 });
