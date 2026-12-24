@@ -223,6 +223,32 @@ socket.on('banned', () => {
   startBtn.disabled = true;
 });
 
+socket.on('kicked', () => {
+  setStatus('Disconnected by admin', '');
+  log('You have been disconnected by an administrator.', 'sys');
+  cleanupPeer();
+  setInCallUI(false);
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+});
+
+socket.on('duplicate-session', () => {
+  setStatus('Session opened elsewhere', '');
+  log('Your account was opened in another tab or device. This session has been closed.', 'sys');
+  cleanupPeer();
+  setInCallUI(false);
+  startBtn.disabled = true;
+  if (localStream) {
+    localStream.getTracks().forEach((t) => t.stop());
+    localStream = null;
+    localVideo.srcObject = null;
+  }
+});
+
+socket.on('report-received', (data) => {
+  log('Report submitted successfully. Finding a new match...', 'sys');
+});
+
 function cleanupPeer() {
   if (pc) {
     pc.close();
@@ -268,10 +294,6 @@ stopBtn.addEventListener('click', () => {
     localPlaceholder.classList.remove('hidden');
     localWrap.classList.remove('connected');
   }
-});
-
-reportBtn.addEventListener('click', () => {
-  reportDialog.showModal();
 });
 
 function captureVideoScreenshot() {

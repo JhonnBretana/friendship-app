@@ -16,7 +16,6 @@ const server = http.createServer(app);
 // SECURITY CONFIGURATION
 // ================================================================
 
-// Secure HTTP headers (XSS protection, content-type sniffing, etc.)
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -32,25 +31,22 @@ app.use(helmet({
   crossOriginEmbedderPolicy: false,
 }));
 
-// Rate limiting — general API (100 requests per 15 min per IP)
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 100,
+  max: 200,
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-// Stricter rate limit for admin login attempts (20 per 15 min)
 const adminLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  max: 100,
   message: { error: 'Too many admin attempts. Try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
 });
 
-// Stricter rate limit for report submissions (10 per 5 min per IP)
 const reportLimiter = rateLimit({
   windowMs: 5 * 60 * 1000,
   max: 10,
@@ -59,17 +55,11 @@ const reportLimiter = rateLimit({
   legacyHeaders: false,
 });
 
-// Apply rate limiters
 app.use('/api/', apiLimiter);
-app.use('/admin', adminLimiter);
 
-// Hide Express server identity
 app.disable('x-powered-by');
-
-// Trust first proxy (for accurate IP behind reverse proxies like Railway/Render)
 app.set('trust proxy', 1);
 
-// CORS — allow your domain (update ALLOWED_ORIGINS for production)
 const ALLOWED_ORIGINS = process.env.ALLOWED_ORIGINS
   ? process.env.ALLOWED_ORIGINS.split(',')
   : ['*'];
@@ -81,22 +71,21 @@ const io = new Server(server, {
   }
 });
 
-// Input sanitization helper — strip HTML/script tags from user input
 function sanitize(str) {
   if (typeof str !== 'string') return '';
   return str
-    .replace(/[<>]/g, '')         // remove angle brackets
-    .replace(/javascript:/gi, '') // remove javascript: protocol
-    .replace(/on\w+\s*=/gi, '')   // remove inline event handlers
+    .replace(/[<>]/g, '')
+    .replace(/javascript:/gi, '')
+    .replace(/on\w+\s*=/gi, '')
     .trim()
-    .slice(0, 500);               // limit length
+    .slice(0, 500);
 }
 
 app.use(express.json({ limit: '5mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
 // ================================================================
-// SUPABASE CONFIG (falls back to data.json if not configured)
+// SUPABASE CONFIG
 // ================================================================
 const SUPABASE_URL = process.env.SUPABASE_URL || '';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || '';
@@ -111,7 +100,7 @@ if (useSupabase) {
 }
 
 // ================================================================
-// LOCAL FALLBACK (data.json) — used when Supabase is not set up
+// LOCAL FALLBACK
 // ================================================================
 const DATA_FILE = path.join(__dirname, 'data.json');
 
@@ -141,46 +130,61 @@ const localData = loadLocalData();
 // DATABASE ABSTRACTION LAYER
 // ================================================================
 const db = {
-  // --- Reports ---
   async addReport(entry) {
     if (useSupabase) {
-      const { error } = await supabase.from('reports').insert({
-        reporter_name: entry.reporter.name,
-        reporter_country: entry.reporter.country,
-        reported_name: entry.reported.name,
-        reported_country: entry.reported.country,
-        reported_ip: entry.reported.ip || '',
-        reported_fingerprint: entry.reported.fullFingerprint,
-        reason: entry.reason,
-        total_reports_on_user: entry.totalReportsOnUser,
-        auto_banned: entry.autoBanned,
-        screenshot_url: entry.screenshotUrl || null,
-      });
-      if (error) console.error('[DB] addReport error:', error.message);
+      try {
+        const { error } = await supabase.from('reports').insert({
+          reporter_name: entry.reporter.name,
+          reporter_country: entry.reporter.country,
+          reported_name: entry.reported.name,
+          reported_country: entry.reported.country,
+          reported_ip: entry.reported.ip || '',
+          reported_fingerprint: entry.reported.fullFingerprint,
+          reason: entry.reason,
+          total_reports_on_user: entry.totalReportsOnUser,
+          auto_banned: entry.autoBanned,
+          screenshot_url: entry.screenshotUrl || null,
+        });
+        if (error) {
+          console.error('[DB] addReport error:', error.message);
+          return false;
+        }
+        console.log('[DB] Report saved to Supabase successfully');
+        return true;
+      } catch (e) {
+        console.error('[DB] addReport exception:', e.message);
+        return false;
+      }
     } else {
       localData.reports.push(entry);
       saveLocalData();
+      return true;
     }
   },
 
   async getReports(limit = 200) {
     if (useSupabase) {
-      const { data, error } = await supabase
-        .from('reports')
-        .select('*')
-        .order('created_at', { ascending: false })
-        .limit(limit);
-      if (error) { console.error('[DB] getReports error:', error.message); return []; }
-      return data.map(r => ({
-        id: r.id,
-        timestamp: r.created_at,
-        reporter: { name: r.reporter_name, country: r.reporter_country },
-        reported: { name: r.reported_name, country: r.reported_country, ip: r.reported_ip || '', fingerprint: r.reported_fingerprint?.slice(0, 12) + '...', fullFingerprint: r.reported_fingerprint },
-        reason: r.reason,
-        totalReportsOnUser: r.total_reports_on_user,
-        autoBanned: r.auto_banned,
-        screenshotUrl: r.screenshot_url,
-      }));
+      try {
+        const { data, error } = await supabase
+          .from('reports')
+          .select('*')
+          .order('created_at', { ascending: false })
+          .limit(limit);
+        if (error) { console.error('[DB] getReports error:', error.message); return []; }
+        return data.map(r => ({
+          id: r.id,
+          timestamp: r.created_at,
+          reporter: { name: r.reporter_name, country: r.reporter_country },
+          reported: { name: r.reported_name, country: r.reported_country, ip: r.reported_ip || '', fingerprint: (r.reported_fingerprint || '').slice(0, 12) + '...', fullFingerprint: r.reported_fingerprint },
+          reason: r.reason,
+          totalReportsOnUser: r.total_reports_on_user,
+          autoBanned: r.auto_banned,
+          screenshotUrl: r.screenshot_url,
+        }));
+      } catch (e) {
+        console.error('[DB] getReports exception:', e.message);
+        return [];
+      }
     } else {
       return [...localData.reports].reverse().slice(0, limit);
     }
@@ -188,24 +192,49 @@ const db = {
 
   async getReportCount() {
     if (useSupabase) {
-      const { count, error } = await supabase.from('reports').select('*', { count: 'exact', head: true });
-      if (error) return 0;
-      return count || 0;
+      try {
+        const { count, error } = await supabase.from('reports').select('*', { count: 'exact', head: true });
+        if (error) return 0;
+        return count || 0;
+      } catch (e) { return 0; }
     }
     return localData.reports.length;
   },
 
-  // --- Bans ---
+  async getReportCountForFingerprint(fingerprint) {
+    if (useSupabase) {
+      try {
+        const { count, error } = await supabase
+          .from('reports')
+          .select('*', { count: 'exact', head: true })
+          .eq('reported_fingerprint', fingerprint);
+        if (error) return 0;
+        return count || 0;
+      } catch (e) { return 0; }
+    }
+    return localData.reports.filter(r => r.reported?.fullFingerprint === fingerprint).length;
+  },
+
   async addBan(entry) {
     if (useSupabase) {
-      const { error } = await supabase.from('banned_users').upsert({
-        fingerprint: entry.fullFingerprint,
-        name: entry.name || 'Unknown',
-        country: entry.country || '',
-        ip: entry.ip || '',
-        reason: entry.reason,
-      }, { onConflict: 'fingerprint' });
-      if (error) console.error('[DB] addBan error:', error.message);
+      try {
+        const { error } = await supabase.from('banned_users').upsert({
+          fingerprint: entry.fullFingerprint,
+          name: entry.name || 'Unknown',
+          country: entry.country || '',
+          ip: entry.ip || '',
+          reason: entry.reason,
+        }, { onConflict: 'fingerprint' });
+        if (error) {
+          console.error('[DB] addBan error:', error.message);
+          return false;
+        }
+        console.log('[DB] Ban saved to Supabase:', entry.name);
+        return true;
+      } catch (e) {
+        console.error('[DB] addBan exception:', e.message);
+        return false;
+      }
     } else {
       if (!localData.bannedFingerprints.includes(entry.fullFingerprint)) {
         localData.bannedFingerprints.push(entry.fullFingerprint);
@@ -221,14 +250,19 @@ const db = {
         bannedAt: new Date().toISOString(),
       });
       saveLocalData();
+      return true;
     }
     blockedFingerprints.add(entry.fullFingerprint);
   },
 
   async removeBan(fingerprint) {
     if (useSupabase) {
-      const { error } = await supabase.from('banned_users').delete().eq('fingerprint', fingerprint);
-      if (error) console.error('[DB] removeBan error:', error.message);
+      try {
+        const { error } = await supabase.from('banned_users').delete().eq('fingerprint', fingerprint);
+        if (error) console.error('[DB] removeBan error:', error.message);
+      } catch (e) {
+        console.error('[DB] removeBan exception:', e.message);
+      }
     } else {
       localData.bannedFingerprints = localData.bannedFingerprints.filter(f => f !== fingerprint);
       localData.bannedProfiles = (localData.bannedProfiles || []).filter(b => b.fullFingerprint !== fingerprint);
@@ -239,50 +273,65 @@ const db = {
 
   async getBanned() {
     if (useSupabase) {
-      const { data, error } = await supabase.from('banned_users').select('*').order('created_at', { ascending: false });
-      if (error) { console.error('[DB] getBanned error:', error.message); return []; }
-      return data.map(b => ({
-        fingerprint: b.fingerprint.slice(0, 12) + '...',
-        fullFingerprint: b.fingerprint,
-        name: b.name,
-        country: b.country,
-        ip: b.ip || '',
-        reason: b.reason,
-        bannedAt: b.created_at,
-      }));
+      try {
+        const { data, error } = await supabase.from('banned_users').select('*').order('created_at', { ascending: false });
+        if (error) { console.error('[DB] getBanned error:', error.message); return []; }
+        return data.map(b => ({
+          fingerprint: b.fingerprint.slice(0, 12) + '...',
+          fullFingerprint: b.fingerprint,
+          name: b.name,
+          country: b.country,
+          ip: b.ip || '',
+          reason: b.reason,
+          bannedAt: b.created_at,
+        }));
+      } catch (e) {
+        console.error('[DB] getBanned exception:', e.message);
+        return [];
+      }
     }
     return localData.bannedProfiles || [];
   },
 
   async loadBannedFingerprints() {
     if (useSupabase) {
-      const { data, error } = await supabase.from('banned_users').select('fingerprint');
-      if (error) { console.error('[DB] loadBanned error:', error.message); return []; }
-      return data.map(b => b.fingerprint);
+      try {
+        const { data, error } = await supabase.from('banned_users').select('fingerprint');
+        if (error) { console.error('[DB] loadBanned error:', error.message); return []; }
+        return data.map(b => b.fingerprint);
+      } catch (e) { return []; }
     }
     return localData.bannedFingerprints || [];
   },
 
-  // --- Screenshots ---
   async uploadScreenshot(buffer, filename) {
     if (!useSupabase) return null;
-    const { data, error } = await supabase.storage
-      .from('screenshots')
-      .upload(filename, buffer, { contentType: 'image/png', upsert: false });
-    if (error) { console.error('[DB] uploadScreenshot error:', error.message); return null; }
-    const { data: urlData } = supabase.storage.from('screenshots').getPublicUrl(filename);
-    return urlData?.publicUrl || null;
+    try {
+      const { data, error } = await supabase.storage
+        .from('screenshots')
+        .upload(filename, buffer, { contentType: 'image/png', upsert: false });
+      if (error) { console.error('[DB] uploadScreenshot error:', error.message); return null; }
+      const { data: urlData } = supabase.storage.from('screenshots').getPublicUrl(filename);
+      return urlData?.publicUrl || null;
+    } catch (e) {
+      console.error('[DB] uploadScreenshot exception:', e.message);
+      return null;
+    }
   },
 };
 
-// ---- In-memory state ----
-let waitingQueue = [];
-const partners = new Map();
-const reportsBySocket = new Map();
+// ================================================================
+// IN-MEMORY STATE
+// ================================================================
+let waitingQueue = [];           // socket IDs of users waiting to match
+const partners = new Map();      // socketId -> partnerId (bidirectional)
 const blockedFingerprints = new Set(localData.bannedFingerprints || []);
-const socketFingerprint = new Map();
-const socketProfile = new Map();
-const socketIp = new Map(); // Store raw IP for admin panel
+const socketFingerprint = new Map();  // socketId -> full fingerprint hash
+const socketProfile = new Map();      // socketId -> { name, country }
+const socketIp = new Map();           // socketId -> raw IP string
+const socketStatus = new Map();       // socketId -> 'idle' | 'searching' | 'busy'
+const fingerprintToSocket = new Map(); // fingerprint -> socketId (enforce one device)
+const reportCountByFingerprint = new Map(); // fingerprint -> cumulative report count
 
 const REPORT_BAN_THRESHOLD = 3;
 
@@ -332,17 +381,37 @@ function disconnectPair(id) {
     io.to(partnerId).emit('partner-left');
     partners.delete(partnerId);
     partners.delete(id);
+    // Set both back to idle
+    socketStatus.set(id, 'idle');
+    socketStatus.set(partnerId, 'idle');
   }
 }
 
 function tryMatch(socket) {
   removeFromQueue(socket.id);
 
+  // Only match if user is not already busy
+  const myStatus = socketStatus.get(socket.id);
+  if (myStatus === 'busy') {
+    console.log(`[match] ${socket.id} is busy, skip matching`);
+    return;
+  }
+
+  socketStatus.set(socket.id, 'searching');
+
   while (waitingQueue.length > 0) {
     const candidateId = waitingQueue.shift();
     if (candidateId === socket.id) continue;
     const candidateSocket = io.sockets.sockets.get(candidateId);
     if (!candidateSocket) continue;
+
+    // Don't match if candidate is already busy (chatting)
+    const candidateStatus = socketStatus.get(candidateId);
+    if (candidateStatus === 'busy') continue;
+
+    // Set both to busy
+    socketStatus.set(socket.id, 'busy');
+    socketStatus.set(candidateId, 'busy');
 
     partners.set(socket.id, candidateId);
     partners.set(candidateId, socket.id);
@@ -354,7 +423,9 @@ function tryMatch(socket) {
     return;
   }
 
+  // No match found — add to queue and wait
   waitingQueue.push(socket.id);
+  socketStatus.set(socket.id, 'searching');
   socket.emit('waiting');
 }
 
@@ -366,7 +437,6 @@ function broadcastOnlineCount() {
 // ADMIN API ROUTES
 // ================================================================
 
-// Admin panel page
 app.get('/admin', requireAdmin, (req, res) => {
   res.sendFile(path.join(__dirname, 'admin', 'index.html'));
 });
@@ -378,116 +448,157 @@ app.use('/admin/assets', (req, res, next) => {
 
 // Dashboard stats
 app.get('/api/admin/stats', requireAdmin, async (req, res) => {
-  const onlineCount = io.engine.clientsCount || 0;
-  const activeChats = Math.floor(partners.size / 2);
-  const inQueue = waitingQueue.length;
-  const totalReports = await db.getReportCount();
-  const totalBanned = blockedFingerprints.size;
-
-  res.json({ onlineCount, activeChats, inQueue, totalReports, totalBanned, dbMode: useSupabase ? 'supabase' : 'local' });
+  try {
+    const onlineCount = io.engine.clientsCount || 0;
+    const activeChats = Math.floor(partners.size / 2);
+    const inQueue = waitingQueue.length;
+    const totalReports = await db.getReportCount();
+    const totalBanned = blockedFingerprints.size;
+    res.json({ onlineCount, activeChats, inQueue, totalReports, totalBanned, dbMode: useSupabase ? 'supabase' : 'local' });
+  } catch (e) {
+    console.error('[admin] stats error:', e.message);
+    res.status(500).json({ error: 'Failed to load stats' });
+  }
 });
 
 // Online users list
 app.get('/api/admin/online', requireAdmin, (req, res) => {
-  const users = [];
-  for (const [id, socket] of io.sockets.sockets) {
-    const profile = socketProfile.get(id) || { name: 'Unknown', country: '' };
-    const fp = socketFingerprint.get(id) || '';
-    const ip = socketIp.get(id) || '';
-    const partnerId = partners.get(id);
-    const partnerProfile = partnerId ? (socketProfile.get(partnerId) || { name: 'Unknown', country: '' }) : null;
+  try {
+    const users = [];
+    for (const [id, socket] of io.sockets.sockets) {
+      const profile = socketProfile.get(id) || { name: 'Unknown', country: '' };
+      const fp = socketFingerprint.get(id) || '';
+      const ip = socketIp.get(id) || '';
+      const partnerId = partners.get(id);
+      const partnerProfile = partnerId ? (socketProfile.get(partnerId) || { name: 'Unknown', country: '' }) : null;
+      const status = socketStatus.get(id) || 'idle';
 
-    users.push({
-      socketId: id,
-      name: profile.name,
-      country: profile.country,
-      ip,
-      fingerprint: getShortFingerprint(fp),
-      fullFingerprint: fp,
-      status: partnerId ? 'chatting' : (waitingQueue.includes(id) ? 'waiting' : 'idle'),
-      partner: partnerProfile ? partnerProfile.name : null,
-      reports: reportsBySocket.get(id) || 0,
-    });
+      users.push({
+        socketId: id,
+        name: profile.name,
+        country: profile.country,
+        ip,
+        fingerprint: getShortFingerprint(fp),
+        fullFingerprint: fp,
+        status: status,
+        partner: partnerProfile ? partnerProfile.name : null,
+        reports: reportCountByFingerprint.get(fp) || 0,
+      });
+    }
+    res.json(users);
+  } catch (e) {
+    console.error('[admin] online error:', e.message);
+    res.status(500).json({ error: 'Failed to load online users' });
   }
-  res.json(users);
 });
 
 // All reports log
 app.get('/api/admin/reports', requireAdmin, async (req, res) => {
-  const reports = await db.getReports();
-  res.json(reports);
+  try {
+    const reports = await db.getReports();
+    res.json(reports);
+  } catch (e) {
+    console.error('[admin] reports error:', e.message);
+    res.status(500).json({ error: 'Failed to load reports' });
+  }
 });
 
 // Banned list
 app.get('/api/admin/banned', requireAdmin, async (req, res) => {
-  const banned = await db.getBanned();
-  res.json(banned);
+  try {
+    const banned = await db.getBanned();
+    res.json(banned);
+  } catch (e) {
+    console.error('[admin] banned error:', e.message);
+    res.status(500).json({ error: 'Failed to load banned users' });
+  }
 });
 
 // Manual ban by fingerprint
 app.post('/api/admin/ban', requireAdmin, async (req, res) => {
-  const { fingerprint, reason, name, country } = req.body;
-  if (!fingerprint) return res.status(400).json({ error: 'fingerprint required' });
+  try {
+    const { fingerprint, reason, name, country, ip } = req.body;
+    if (!fingerprint) return res.status(400).json({ error: 'fingerprint required' });
 
-  await db.addBan({
-    fullFingerprint: fingerprint,
-    name: name || 'Unknown',
-    country: country || '',
-    reason: reason || 'Manual ban by admin',
-  });
+    await db.addBan({
+      fullFingerprint: fingerprint,
+      name: name || 'Unknown',
+      country: country || '',
+      ip: ip || '',
+      reason: reason || 'Manual ban by admin',
+    });
+    blockedFingerprints.add(fingerprint);
 
-  // Kick them if online
-  for (const [id, fp] of socketFingerprint) {
-    if (fp === fingerprint) {
-      const s = io.sockets.sockets.get(id);
-      if (s) {
-        s.emit('banned');
-        s.disconnect(true);
+    // Kick them if online
+    let kicked = false;
+    for (const [id, fp] of socketFingerprint) {
+      if (fp === fingerprint) {
+        const s = io.sockets.sockets.get(id);
+        if (s) {
+          disconnectPair(id);
+          removeFromQueue(id);
+          s.emit('banned');
+          s.disconnect(true);
+          kicked = true;
+        }
       }
     }
-  }
 
-  res.json({ success: true, message: 'User banned and disconnected.' });
+    console.log(`[admin] Banned ${name || 'Unknown'} (${fingerprint.slice(0,12)}...) ${kicked ? 'and kicked' : ''}`);
+    res.json({ success: true, message: `User banned${kicked ? ' and disconnected' : ''}.` });
+  } catch (e) {
+    console.error('[admin] ban error:', e.message);
+    res.status(500).json({ error: 'Ban failed: ' + e.message });
+  }
 });
 
 // Unban
 app.post('/api/admin/unban', requireAdmin, async (req, res) => {
-  const { fingerprint } = req.body;
-  if (!fingerprint) return res.status(400).json({ error: 'fingerprint required' });
-
-  await db.removeBan(fingerprint);
-  res.json({ success: true, message: 'User unbanned.' });
+  try {
+    const { fingerprint } = req.body;
+    if (!fingerprint) return res.status(400).json({ error: 'fingerprint required' });
+    await db.removeBan(fingerprint);
+    console.log(`[admin] Unbanned ${fingerprint.slice(0,12)}...`);
+    res.json({ success: true, message: 'User unbanned.' });
+  } catch (e) {
+    console.error('[admin] unban error:', e.message);
+    res.status(500).json({ error: 'Unban failed: ' + e.message });
+  }
 });
 
-// Kick user (disconnect without banning)
+// Kick user
 app.post('/api/admin/kick', requireAdmin, (req, res) => {
-  const { socketId } = req.body;
-  if (!socketId) return res.status(400).json({ error: 'socketId required' });
-  const s = io.sockets.sockets.get(socketId);
-  if (s) {
-    disconnectPair(socketId);
-    s.emit('partner-left');
-    s.disconnect(true);
-    res.json({ success: true, message: 'User kicked.' });
-  } else {
-    res.status(404).json({ error: 'Socket not found.' });
+  try {
+    const { socketId } = req.body;
+    if (!socketId) return res.status(400).json({ error: 'socketId required' });
+    const s = io.sockets.sockets.get(socketId);
+    if (s) {
+      disconnectPair(socketId);
+      removeFromQueue(socketId);
+      s.emit('kicked');
+      s.disconnect(true);
+      console.log(`[admin] Kicked socket ${socketId}`);
+      res.json({ success: true, message: 'User kicked.' });
+    } else {
+      res.status(404).json({ error: 'Socket not found (user may have disconnected).' });
+    }
+  } catch (e) {
+    console.error('[admin] kick error:', e.message);
+    res.status(500).json({ error: 'Kick failed: ' + e.message });
   }
 });
 
 // Screenshot upload endpoint
 app.post('/api/admin/upload-screenshot', requireAdmin, async (req, res) => {
-  const { image } = req.body; // base64 data URL
+  const { image } = req.body;
   if (!image) return res.status(400).json({ error: 'image required' });
-
   if (!useSupabase) {
-    return res.status(400).json({ error: 'Screenshot upload requires Supabase. Set SUPABASE_URL and SUPABASE_KEY.' });
+    return res.status(400).json({ error: 'Screenshot upload requires Supabase.' });
   }
-
   try {
     const base64Data = image.replace(/^data:image\/\w+;base64,/, '');
     const buffer = Buffer.from(base64Data, 'base64');
     const filename = `report_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.png`;
-
     const url = await db.uploadScreenshot(buffer, filename);
     if (url) {
       res.json({ success: true, url });
@@ -504,7 +615,6 @@ app.post('/api/admin/upload-screenshot', requireAdmin, async (req, res) => {
 // SOCKET.IO
 // ================================================================
 
-// Socket-level rate limiting
 const socketEventCounts = new Map();
 
 function checkSocketRate(socketId, maxEvents = 60, windowSec = 10) {
@@ -525,9 +635,36 @@ function checkSocketRate(socketId, maxEvents = 60, windowSec = 10) {
 io.on('connection', (socket) => {
   const fp = fingerprintFor(socket);
   const rawIp = getRawIp(socket);
+
+  // ---- CHECK IF BANNED ----
+  if (blockedFingerprints.has(fp)) {
+    socket.emit('banned');
+    socket.disconnect(true);
+    return;
+  }
+
+  // ---- ONE DEVICE PER SESSION ----
+  // If this fingerprint already has an active socket, disconnect the OLD one
+  const existingSocketId = fingerprintToSocket.get(fp);
+  if (existingSocketId && existingSocketId !== socket.id) {
+    const existingSocket = io.sockets.sockets.get(existingSocketId);
+    if (existingSocket) {
+      console.log(`[session] Duplicate session for IP ${rawIp}, disconnecting old socket ${existingSocketId}`);
+      disconnectPair(existingSocketId);
+      removeFromQueue(existingSocketId);
+      existingSocket.emit('duplicate-session');
+      existingSocket.disconnect(true);
+    }
+  }
+
+  // Register this socket
   socketFingerprint.set(socket.id, fp);
   socketIp.set(socket.id, rawIp);
+  socketStatus.set(socket.id, 'idle');
+  fingerprintToSocket.set(fp, socket.id);
   broadcastOnlineCount();
+
+  console.log(`[connect] ${socket.id} from ${rawIp} (fp: ${fp.slice(0,12)}...)`);
 
   // Rate limit all socket events
   socket.use((packet, next) => {
@@ -537,12 +674,6 @@ io.on('connection', (socket) => {
     }
     next();
   });
-
-  if (blockedFingerprints.has(fp)) {
-    socket.emit('banned');
-    socket.disconnect(true);
-    return;
-  }
 
   socket.on('set-profile', (data) => {
     if (data && typeof data.name === 'string' && typeof data.country === 'string') {
@@ -560,6 +691,14 @@ io.on('connection', (socket) => {
       socket.disconnect(true);
       return;
     }
+
+    // Don't match if already in a chat (busy)
+    const currentStatus = socketStatus.get(socket.id);
+    if (currentStatus === 'busy') {
+      console.log(`[match] ${socket.id} tried to find partner while busy, ignoring`);
+      return;
+    }
+
     tryMatch(socket);
   });
 
@@ -579,23 +718,29 @@ io.on('connection', (socket) => {
 
   socket.on('skip', () => {
     disconnectPair(socket.id);
+    socketStatus.set(socket.id, 'idle');
     tryMatch(socket);
   });
 
   socket.on('report-partner', async (data) => {
     const partnerId = partners.get(socket.id);
-    if (!partnerId) return;
+    if (!partnerId) {
+      console.log('[report] No partner to report');
+      return;
+    }
 
     const reason = sanitize(typeof data === 'string' ? data : (data?.reason || 'other'));
     const screenshot = typeof data === 'object' ? data.screenshot : null;
-
-    const count = (reportsBySocket.get(partnerId) || 0) + 1;
-    reportsBySocket.set(partnerId, count);
 
     const reporterProfile = socketProfile.get(socket.id) || { name: 'Unknown', country: '' };
     const reportedProfile = socketProfile.get(partnerId) || { name: 'Unknown', country: '' };
     const reportedFp = socketFingerprint.get(partnerId) || '';
     const reportedIp = socketIp.get(partnerId) || '';
+
+    // Get cumulative report count for this fingerprint
+    const prevCount = reportCountByFingerprint.get(reportedFp) || 0;
+    const newCount = prevCount + 1;
+    reportCountByFingerprint.set(reportedFp, newCount);
 
     // Upload screenshot if provided
     let screenshotUrl = null;
@@ -605,27 +750,36 @@ io.on('connection', (socket) => {
         const buffer = Buffer.from(base64Data, 'base64');
         const filename = `report_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.png`;
         screenshotUrl = await db.uploadScreenshot(buffer, filename);
+        console.log(`[report] Screenshot uploaded: ${screenshotUrl ? 'success' : 'failed'}`);
       } catch (e) {
         console.error('[screenshot] Upload failed:', e.message);
       }
     }
 
-    const autoBanned = count >= REPORT_BAN_THRESHOLD;
+    const autoBanned = newCount >= REPORT_BAN_THRESHOLD;
 
     const reportEntry = {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       timestamp: new Date().toISOString(),
       reporter: { name: reporterProfile.name, country: reporterProfile.country },
-      reported: { name: reportedProfile.name, country: reportedProfile.country, ip: reportedIp, fingerprint: getShortFingerprint(reportedFp), fullFingerprint: reportedFp },
+      reported: {
+        name: reportedProfile.name,
+        country: reportedProfile.country,
+        ip: reportedIp,
+        fingerprint: getShortFingerprint(reportedFp),
+        fullFingerprint: reportedFp,
+      },
       reason,
-      totalReportsOnUser: count,
+      totalReportsOnUser: newCount,
       autoBanned,
       screenshotUrl,
     };
 
-    await db.addReport(reportEntry);
+    const saved = await db.addReport(reportEntry);
+    console.log(`[report] ${reportedProfile.name} reported by ${reporterProfile.name} (reason: ${reason}). Total: ${newCount}. Saved: ${saved}${screenshotUrl ? ' [with screenshot]' : ''}`);
 
-    console.log(`[report] ${reportedProfile.name} reported by ${reporterProfile.name} (reason: ${reason}). Total: ${count}${screenshotUrl ? ' [with screenshot]' : ''}`);
+    // Notify reporter
+    socket.emit('report-received', { totalReports: newCount, autoBanned });
 
     if (autoBanned && reportedFp) {
       await db.addBan({
@@ -633,31 +787,44 @@ io.on('connection', (socket) => {
         name: reportedProfile.name,
         country: reportedProfile.country,
         ip: reportedIp,
-        reason: `Auto-banned: ${count} reports`,
+        reason: `Auto-banned: ${newCount} reports`,
       });
+      blockedFingerprints.add(reportedFp);
 
       const partnerSocket = io.sockets.sockets.get(partnerId);
       if (partnerSocket) {
+        disconnectPair(partnerId);
         partnerSocket.emit('banned');
         partnerSocket.disconnect(true);
       }
     }
 
     disconnectPair(socket.id);
+    socketStatus.set(socket.id, 'idle');
     tryMatch(socket);
   });
 
   socket.on('leave', () => {
     disconnectPair(socket.id);
     removeFromQueue(socket.id);
+    socketStatus.set(socket.id, 'idle');
   });
 
   socket.on('disconnect', () => {
+    console.log(`[disconnect] ${socket.id}`);
     disconnectPair(socket.id);
     removeFromQueue(socket.id);
+
+    // Clean up fingerprint->socket mapping
+    const myFp = socketFingerprint.get(socket.id);
+    if (myFp && fingerprintToSocket.get(myFp) === socket.id) {
+      fingerprintToSocket.delete(myFp);
+    }
+
     socketFingerprint.delete(socket.id);
     socketProfile.delete(socket.id);
     socketIp.delete(socket.id);
+    socketStatus.delete(socket.id);
     socketEventCounts.delete(socket.id);
     broadcastOnlineCount();
   });

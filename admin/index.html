@@ -64,7 +64,9 @@ tr:hover td{background:rgba(255,255,255,0.015)}
 
 /* BADGES */
 .status-badge{display:inline-block;padding:3px 10px;border-radius:20px;font-size:11px;font-weight:600}
+.status-badge.busy{background:var(--teal-dim);color:var(--teal)}
 .status-badge.chatting{background:var(--teal-dim);color:var(--teal)}
+.status-badge.searching{background:var(--amber-dim);color:var(--amber)}
 .status-badge.waiting{background:var(--amber-dim);color:var(--amber)}
 .status-badge.idle{background:var(--surface);color:var(--text3)}
 .country-flag{font-size:15px;margin-right:4px}
@@ -209,18 +211,20 @@ async function loadOnline(){
   const users=await api('/api/admin/online');
   const body=document.getElementById('onlineBody');
   if(!users.length){body.innerHTML='<tr><td colspan="7" class="empty-row">No users online</td></tr>';return;}
-  body.innerHTML=users.map(u=>`<tr>
+  body.innerHTML=users.map(u=>{
+    const statusLabel = u.status === 'busy' ? 'chatting' : u.status;
+    return `<tr>
     <td><strong>${esc(u.name)}</strong></td>
     <td><span class="country-flag">${flag(u.country)}</span>${COUNTRIES[u.country]||u.country||'-'}</td>
     <td><span class="fp">${esc(u.ip||'hidden')}</span></td>
-    <td><span class="status-badge ${u.status}">${u.status}</span></td>
+    <td><span class="status-badge ${u.status}">${statusLabel}</span></td>
     <td>${u.partner?esc(u.partner):'-'}</td>
     <td>${u.reports>0?'<span style="color:var(--red);font-weight:700">'+u.reports+'</span>':'0'}</td>
     <td>
       <button class="action-btn kick" onclick="kickUser('${u.socketId}')">Kick</button>
-      <button class="action-btn ban" onclick="banUser('${esc(u.fullFingerprint)}','${esc(u.name)}','${esc(u.country)}')">Ban</button>
+      <button class="action-btn ban" onclick="banUserFull(${JSON.stringify({fp:u.fullFingerprint,name:u.name,country:u.country,ip:u.ip}).replace(/"/g,'&quot;')})">Ban</button>
     </td>
-  </tr>`).join('');
+  </tr>`;}).join('');
 }
 
 // LOAD REPORTS
@@ -236,7 +240,7 @@ async function loadReports(){
     <td>${r.screenshotUrl?'<a href="'+esc(r.screenshotUrl)+'" target="_blank" style="color:var(--blue)">View</a>':'-'}</td>
     <td><strong>${r.totalReportsOnUser}</strong></td>
     <td>${r.autoBanned?'<span class="reason-badge auto-ban">YES</span>':'-'}</td>
-    <td>${!r.autoBanned?'<button class="action-btn ban" onclick="banUser(\''+esc(r.reported.fullFingerprint)+'\',\''+esc(r.reported.name)+'\',\''+esc(r.reported.country||'')+'\')">Ban</button>':'-'}</td>
+    <td>${!r.autoBanned?'<button class="action-btn ban" onclick="banUser(\''+esc(r.reported.fullFingerprint)+'\',\''+esc(r.reported.name)+'\',\''+esc(r.reported.country||'')+'\',\''+esc(r.reported.ip||'')+'\')">Ban</button>':'-'}</td>
   </tr>`).join('');
 }
 
@@ -269,10 +273,14 @@ async function kickUser(socketId){
   toast(r.message||r.error);refreshAll();
 }
 
-async function banUser(fingerprint,name,country){
+async function banUser(fingerprint,name,country,ip){
   if(!confirm('Ban '+(name||'this user')+'? They will not be able to reconnect.'))return;
-  const r=await api('/api/admin/ban','POST',{fingerprint,reason:'Banned by admin',name:name||'Unknown',country:country||''});
+  const r=await api('/api/admin/ban','POST',{fingerprint,reason:'Banned by admin',name:name||'Unknown',country:country||'',ip:ip||''});
   toast(r.message||r.error);refreshAll();
+}
+
+async function banUserFull(data){
+  banUser(data.fp, data.name, data.country, data.ip);
 }
 
 async function unbanUser(fingerprint){
