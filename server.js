@@ -667,15 +667,23 @@ app.get('/api/admin/db-status', requireAdmin, async (req, res) => {
     return res.json({ mode: 'local', status: 'ok', message: 'Using local data.json fallback' });
   }
   try {
-    const { count: reportCount, error: rErr } = await supabase.from('reports').select('*', { count: 'exact', head: true });
-    const { count: banCount, error: bErr } = await supabase.from('banned_users').select('*', { count: 'exact', head: true });
-    if (rErr || bErr) {
+    const rResult = await supabase.from('reports').select('*', { count: 'exact', head: true });
+    const bResult = await supabase.from('banned_users').select('*', { count: 'exact', head: true });
+    const rErr = rResult.error;
+    const bErr = bResult.error;
+    if (rErr && rErr.message) {
       return res.json({ mode: 'supabase', status: 'error',
-        reportsError: rErr?.message || null,
+        reportsError: rErr.message,
         bannedError: bErr?.message || null,
         message: 'DB tables may not exist or RLS policies missing. Run supabase-setup.sql!' });
     }
-    res.json({ mode: 'supabase', status: 'ok', reportCount, banCount });
+    if (bErr && bErr.message) {
+      return res.json({ mode: 'supabase', status: 'error',
+        reportsError: null,
+        bannedError: bErr.message,
+        message: 'DB tables may not exist or RLS policies missing. Run supabase-setup.sql!' });
+    }
+    res.json({ mode: 'supabase', status: 'ok', reportCount: rResult.count ?? 0, banCount: bResult.count ?? 0 });
   } catch (e) {
     res.json({ mode: 'supabase', status: 'error', message: e.message });
   }
