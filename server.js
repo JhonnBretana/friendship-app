@@ -223,6 +223,9 @@ const db = {
   },
 
   async addBan(entry) {
+    // ALWAYS add to in-memory set first (immediate effect)
+    blockedFingerprints.add(entry.fullFingerprint);
+
     if (useSupabase) {
       try {
         const { error } = await supabase.from('banned_users').upsert({
@@ -259,7 +262,6 @@ const db = {
       saveLocalData();
       return true;
     }
-    blockedFingerprints.add(entry.fullFingerprint);
   },
 
   async removeBan(fingerprint) {
@@ -394,44 +396,83 @@ function disconnectPair(id) {
   }
 }
 
+function cleanQueue() {
+  // Remove stale entries: disconnected sockets, busy users, duplicates
+  const seen = new Set();
+  waitingQueue = waitingQueue.filter(id => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    const s = io.sockets.sockets.get(id);
+    if (!s) return false; // disconnected
+    if (partners.has(id)) return false; // already matched
+    if (socketStatus.get(id) === 'busy') return false; // busy
+    return true;
+  });
+}
+
 function tryMatch(socket) {
+  // Remove self from queue first
   removeFromQueue(socket.id);
 
-  // Only match if user is not already busy
-  const myStatus = socketStatus.get(socket.id);
-  if (myStatus === 'busy') {
+  // GUARD: If already has a partner, don't match again
+  if (partners.has(socket.id)) {
+    console.log(`[match] ${socket.id} already has partner, skip matching`);
+    return;
+  }
+
+  // GUARD: If already busy, don't match
+  if (socketStatus.get(socket.id) === 'busy') {
     console.log(`[match] ${socket.id} is busy, skip matching`);
     return;
   }
 
   socketStatus.set(socket.id, 'searching');
 
+  // Clean stale entries before matching
+  cleanQueue();
+
   while (waitingQueue.length > 0) {
     const candidateId = waitingQueue.shift();
     if (candidateId === socket.id) continue;
+
     const candidateSocket = io.sockets.sockets.get(candidateId);
     if (!candidateSocket) continue;
 
-    // Don't match if candidate is already busy (chatting)
-    const candidateStatus = socketStatus.get(candidateId);
-    if (candidateStatus === 'busy') continue;
+    // GUARD: candidate already has a partner (race condition protection)
+    if (partners.has(candidateId)) continue;
 
-    // Set both to busy
+    // GUARD: candidate is busy
+    if (socketStatus.get(candidateId) === 'busy') continue;
+
+    // GUARD: candidate is same fingerprint as requester (same person)
+    const myFp = socketFingerprint.get(socket.id);
+    const theirFp = socketFingerprint.get(candidateId);
+    if (myFp && theirFp && myFp === theirFp) continue;
+
+    // === MATCH FOUND ===
+    // Set both to busy BEFORE emitting (prevent race)
     socketStatus.set(socket.id, 'busy');
     socketStatus.set(candidateId, 'busy');
 
     partners.set(socket.id, candidateId);
     partners.set(candidateId, socket.id);
 
+    // Remove both from queue (safety)
+    removeFromQueue(socket.id);
+    removeFromQueue(candidateId);
+
     const myProfile = socketProfile.get(socket.id) || { name: 'Stranger', country: '' };
     const theirProfile = socketProfile.get(candidateId) || { name: 'Stranger', country: '' };
     io.to(candidateId).emit('matched', { initiator: false, partner: myProfile });
     socket.emit('matched', { initiator: true, partner: theirProfile });
+    console.log(`[match] Paired ${socket.id} <-> ${candidateId}`);
     return;
   }
 
-  // No match found — add to queue and wait
-  waitingQueue.push(socket.id);
+  // No match found — add to queue (only if not already there)
+  if (!waitingQueue.includes(socket.id)) {
+    waitingQueue.push(socket.id);
+  }
   socketStatus.set(socket.id, 'searching');
   socket.emit('waiting');
 }
@@ -683,15 +724,22 @@ io.on('connection', (socket) => {
   });
 
   socket.on('set-profile', (data) => {
+    // GUARD: Only allow setting profile once (before chatting)
+    if (socketProfile.has(socket.id)) {
+      console.log(`[profile] ${socket.id} tried to change profile, denied`);
+      return;
+    }
     if (data && typeof data.name === 'string' && typeof data.country === 'string') {
-      socketProfile.set(socket.id, {
-        name: sanitize(data.name).slice(0, 24) || 'Stranger',
-        country: sanitize(data.country).slice(0, 4),
-      });
+      const name = sanitize(data.name).slice(0, 24) || 'Stranger';
+      const country = sanitize(data.country).slice(0, 4);
+      if (name.length < 1) return; // must have a name
+      socketProfile.set(socket.id, { name, country });
+      console.log(`[profile] ${socket.id} set profile: ${name} (${country})`);
     }
   });
 
   socket.on('find-partner', () => {
+    // Re-check ban status
     const fp2 = socketFingerprint.get(socket.id);
     if (blockedFingerprints.has(fp2)) {
       socket.emit('banned');
@@ -699,10 +747,21 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // Don't match if already in a chat (busy)
-    const currentStatus = socketStatus.get(socket.id);
-    if (currentStatus === 'busy') {
-      console.log(`[match] ${socket.id} tried to find partner while busy, ignoring`);
+    // GUARD: Don't match if already has a partner
+    if (partners.has(socket.id)) {
+      console.log(`[match] ${socket.id} already has partner, ignoring find-partner`);
+      return;
+    }
+
+    // GUARD: Don't match if already busy
+    if (socketStatus.get(socket.id) === 'busy') {
+      console.log(`[match] ${socket.id} is busy, ignoring find-partner`);
+      return;
+    }
+
+    // GUARD: Must have a profile set (went through welcome screen)
+    if (!socketProfile.has(socket.id)) {
+      console.log(`[match] ${socket.id} has no profile, ignoring find-partner`);
       return;
     }
 
@@ -711,20 +770,30 @@ io.on('connection', (socket) => {
 
   socket.on('signal', (data) => {
     const partnerId = partners.get(socket.id);
-    if (partnerId) {
-      io.to(partnerId).emit('signal', data);
+    if (partnerId && data && typeof data === 'object') {
+      // Only allow valid signal types
+      if (['offer', 'answer', 'candidate'].includes(data.type)) {
+        io.to(partnerId).emit('signal', data);
+      }
     }
   });
 
   socket.on('chat-message', (text) => {
+    // GUARD: Only send if actually in a chat
     const partnerId = partners.get(socket.id);
-    if (partnerId && typeof text === 'string') {
-      io.to(partnerId).emit('chat-message', sanitize(text).slice(0, 1000));
-    }
+    if (!partnerId) return;
+    if (socketStatus.get(socket.id) !== 'busy') return;
+    if (typeof text !== 'string') return;
+    io.to(partnerId).emit('chat-message', sanitize(text).slice(0, 1000));
   });
 
   socket.on('skip', () => {
+    // GUARD: Can only skip if has a partner or searching
+    if (!partners.has(socket.id) && socketStatus.get(socket.id) !== 'searching') {
+      return;
+    }
     disconnectPair(socket.id);
+    removeFromQueue(socket.id);
     socketStatus.set(socket.id, 'idle');
     tryMatch(socket);
   });
@@ -735,6 +804,12 @@ io.on('connection', (socket) => {
       console.log('[report] No partner to report');
       return;
     }
+
+    // GUARD: Can't report yourself
+    if (partnerId === socket.id) return;
+
+    // GUARD: Must be in busy/chat state
+    if (socketStatus.get(socket.id) !== 'busy') return;
 
     const reason = sanitize(typeof data === 'string' ? data : (data?.reason || 'other'));
     const screenshot = typeof data === 'object' ? data.screenshot : null;

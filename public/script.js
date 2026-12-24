@@ -1,4 +1,22 @@
-const socket = io();
+// === ONE TAB ONLY — block multiple tabs in same browser ===
+const TAB_ID = Date.now() + '-' + Math.random().toString(36).slice(2);
+localStorage.setItem('makefriendship-active-tab', TAB_ID);
+
+window.addEventListener('storage', (e) => {
+  if (e.key === 'makefriendship-active-tab' && e.newValue !== TAB_ID) {
+    // Another tab opened — disable this one
+    document.body.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:center;height:100vh;background:#0a0a12;color:#f0f0f8;font-family:Inter,system-ui,sans-serif;text-align:center;padding:20px">
+        <div>
+          <h1 style="font-size:28px;margin-bottom:12px">Session Active Elsewhere</h1>
+          <p style="color:#8888aa;font-size:16px">MakeFriendship is already open in another tab.<br>Close this tab and use the other one.</p>
+        </div>
+      </div>`;
+    if (typeof socket !== 'undefined') socket.disconnect();
+  }
+});
+
+const socket = io({ reconnection: true, reconnectionAttempts: 5 });
 
 // Country code -> flag + name map
 const COUNTRIES = {
@@ -216,6 +234,7 @@ socket.on('partner-left', () => {
 });
 
 socket.on('banned', () => {
+  socket.io.opts.reconnection = false; // stop auto-reconnect
   setStatus('Removed from service', '');
   log('You have been banned due to repeated reports from other users.', 'sys');
   cleanupPeer();
@@ -233,6 +252,7 @@ socket.on('kicked', () => {
 });
 
 socket.on('duplicate-session', () => {
+  socket.io.opts.reconnection = false; // stop auto-reconnect
   setStatus('Session opened elsewhere', '');
   log('Your account was opened in another tab or device. This session has been closed.', 'sys');
   cleanupPeer();
